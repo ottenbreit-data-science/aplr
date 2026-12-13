@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [10.28.0] - 2026-12-13
 
 ### Added
 - Optional `aggregate_identical_rows=False` for standard Poisson/log and Tweedie/log regression, with fold-level training-row diagnostics. Aggregation preserves original observation counts and leaves validation rows unchanged.
