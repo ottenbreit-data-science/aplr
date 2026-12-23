@@ -44,6 +44,24 @@ public:
             return;
         }
 
+        // Sorting is not necessary when all weights are equal
+        const double first_weight{weighted_values[0].second};
+        const bool weights_are_equal{first_weight > 0.0 && std::all_of(weighted_values.begin(), weighted_values.end(),
+                                                                       [first_weight](const auto &value)
+                                                                       { return value.second == first_weight; })};
+        if (weights_are_equal)
+        {
+            auto is_less = [](const auto &a, const auto &b)
+            { return a.first < b.first; };
+            auto middle = weighted_values.begin() + weighted_values.size() / 2;
+            std::nth_element(weighted_values.begin(), middle, weighted_values.end(), is_less);
+            median_ = middle->first;
+            const bool number_of_values_is_even{weighted_values.size() % 2 == 0};
+            if (number_of_values_is_even)
+                median_ = (std::max_element(weighted_values.begin(), middle, is_less)->first + median_) / 2.0;
+            return;
+        }
+
         std::sort(weighted_values.begin(), weighted_values.end(),
                   [](const auto &a, const auto &b)
                   {

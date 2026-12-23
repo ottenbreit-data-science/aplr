@@ -2,6 +2,24 @@
 
 All notable changes to this project will be documented in this file.
 
+## [10.28.0] - 2026-12-23
+
+Models trained with this version differ from those trained with version `10.27.0`, also when hyperparameters are the same. The structure of models has not changed: an uncapped prediction is still the inverse link of a single intercept plus the coefficient multiplied by the value of each term. Default hyperparameters have not changed.
+
+### Changed
+- **Faster Training:** `APLRRegressor` and `APLRClassifier` trained approximately 4 to 24 times faster than in version `10.27.0` on 13 regression and classification datasets with 442 to 60000 rows (single-threaded). The main reasons are:
+  - Predictors are binned once, and split points are found from sums over bins. The time spent on searching for split points is now proportional to the number of bins instead of the number of bins squared, and data is no longer sorted in each boosting step.
+  - Sums, bins and the rows selected by interactions are reused between boosting steps. The memory used for this is bounded.
+  - Predictions and gradients are updated once per boosting step instead of twice.
+  - Faster imputation of medians, Tweedie calculations and determination of which interactions to consider, as well as less overhead when `n_jobs` is not `1`.
+- **Better Predictiveness:** The coefficient of a term is now estimated jointly with a change in the intercept of the model. Previously, predictors with values far from zero, such as years and coordinates, were difficult to use efficiently. In addition, boosting starts from the best constant prediction instead of from zero, which helps in particular when using the log link. On 24 datasets that were not used during development, the prediction error changed on average by -6.4% for regression, -2.2% for Poisson loss with log link, -7.3% for Tweedie loss with log link and -2.6% for classification. Most of the improvement for regression and Tweedie comes from one dataset with house prices and coordinates. Without it the changes are -1.8% and +0.2%. The error increased slightly, by 1.1% or less, on 10 of the 24 datasets.
+- **Interpretability:** The number of terms, main effects and interactions in models is on average similar to or lower than before, although it can be higher for some datasets.
+- **Fewer Bins:** Bins are now created once for each predictor instead of separately for each interaction. Low values of `bins` can therefore give worse predictions than before, while no longer reducing the training time much. The default value is recommended.
+
+### Added
+- **Benchmarks:** Added `benchmark/benchmark_training.py`, which measures training speed, and `benchmark/benchmark_predictiveness.py`, which measures prediction error and model complexity on test data. They use 18 regression, 12 Poisson and Tweedie, and 19 classification datasets, divided into datasets for development and holdout. Both can compare two builds.
+- **Tests:** Added tests that verify the split point search against least squares, that predictions can be decomposed into the intercept and contributions from terms, and that reusing calculations does not influence results.
+
 ## [10.27.0] - 2026-09-13
 
 ### Added

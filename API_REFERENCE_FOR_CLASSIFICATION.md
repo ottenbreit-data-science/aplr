@@ -20,7 +20,7 @@ Multi-threading parameter. If ***0*** then uses all available cores for multi-th
 The number of randomly split folds to use in cross validation. The number of boosting steps is automatically tuned to minimize cross validation error. This parameter is ignored if ***validation_ratio*** is specified.
 
 #### bins (default = 300)
-Specifies the maximum number of bins to discretize the data into when searching for the best split. The default value works well according to empirical results. This hyperparameter is intended for reducing computational costs. Must be greater than 1.
+Specifies the maximum number of bins to discretize the data into when searching for the best split. The default value works well according to empirical results. Lower values reduce the training time only slightly and can worsen predictiveness. Must be greater than 1.
 
 #### verbosity (default = 0)
 ***0*** does not print progress reports during fitting. ***1*** prints a summary after running the ***fit*** method. ***2*** prints a summary after each boosting step.

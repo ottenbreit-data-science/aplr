@@ -54,6 +54,69 @@ class TestOptionalSklearnDependency(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
+class TestAdditiveDecomposition(unittest.TestCase):
+    """Uncapped predictions are the intercept plus one contribution per term, and terms have no intercepts."""
+
+    def setUp(self):
+        generator = np.random.default_rng(0)
+        self.X = np.column_stack(
+            [
+                generator.normal(size=600) + 1000.0,  # Far from zero on purpose
+                generator.normal(size=600),
+                generator.integers(0, 3, 600),
+            ]
+        )
+        self.signal = 0.5 * (self.X[:, 0] - 1000.0) * (self.X[:, 1] > 0)
+        self.signal += 0.3 * self.X[:, 2]
+        self.noise = generator.normal(size=600)
+
+    def check_decomposition(self, model, inverse_link, predictions):
+        intercept = model.get_intercept()
+        coefficients = np.asarray(model.get_term_coefficients())
+        contributions = np.asarray(model.calculate_local_term_contribution(self.X))
+        term_values = np.asarray(model.calculate_terms(self.X))
+        self.assertGreater(contributions.shape[1], 0)
+        self.assertEqual(coefficients[0], intercept)
+        np.testing.assert_allclose(contributions, term_values * coefficients[1:])
+        np.testing.assert_allclose(
+            inverse_link(intercept + contributions.sum(axis=1)), predictions, rtol=1e-9
+        )
+
+    def test_regressor(self):
+        cases = [
+            ({}, self.signal + 0.3 * self.noise, lambda x: x),
+            ({"max_terms": 3}, self.signal + 0.3 * self.noise, lambda x: x),
+            (
+                {"loss_function": "poisson", "link_function": "log"},
+                np.round(np.exp(self.signal + 0.3 * self.noise)),
+                np.exp,
+            ),
+            (
+                {"loss_function": "tweedie", "link_function": "log"},
+                np.exp(self.signal) * np.maximum(self.noise, 0.0),
+                np.exp,
+            ),
+        ]
+        for parameters, y, inverse_link in cases:
+            with self.subTest(parameters=parameters):
+                model = APLRRegressor(
+                    m=100, cv_folds=2, n_jobs=1, preprocess=False, **parameters
+                )
+                model.fit(self.X, y)
+                predictions = model.predict(self.X, False)
+                self.check_decomposition(model, inverse_link, predictions)
+
+    def test_classifier(self):
+        model = APLRClassifier(m=100, cv_folds=2, n_jobs=1, preprocess=False)
+        y = np.where(self.signal + self.noise > 0.3, "1", "0")
+        model.fit(self.X, y.tolist())
+        self.check_decomposition(
+            model.get_logit_model("1"),
+            lambda x: 1.0 / (1.0 + np.exp(-x)),
+            np.asarray(model.predict_class_probabilities(self.X))[:, 1],
+        )
+
+
 class TestSmoke(unittest.TestCase):
     def test_smoke_fit_and_predict(self):
         n_rows = 1000
@@ -840,10 +903,15 @@ class TestAPLRPythonAPI(unittest.TestCase):
         self.assertEqual(probabilities.shape, (8, 2))
         np.testing.assert_allclose(probabilities.sum(axis=1), 1.0)
         self.assertEqual(len(predictions), 8)
+        # One column for each main effect and interaction
+        number_of_affiliations = len(model.get_unique_term_affiliations())
         self.assertEqual(
-            model.calculate_local_feature_contribution(self.X[:8]).shape, (8, 2)
+            model.calculate_local_feature_contribution(self.X[:8]).shape,
+            (8, number_of_affiliations),
         )
-        self.assertEqual(model.get_feature_importance().shape, (2,))
+        self.assertEqual(
+            model.get_feature_importance().shape, (number_of_affiliations,)
+        )
         self.assertEqual(model.get_validation_error_steps().ndim, 2)
         self.assertTrue(np.isfinite(model.get_cv_error()))
         self.assertEqual(

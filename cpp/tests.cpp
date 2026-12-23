@@ -305,15 +305,15 @@ class Tests
         MatrixXd local_features = model.calculate_local_feature_contribution(fixture.test);
         MatrixXd local_terms = model.calculate_local_term_contribution(fixture.test);
         MatrixXd terms = model.calculate_terms(fixture.test);
-        check("regressor feature importance shape", feature_importance.size() == fixture.test.cols());
+        check("regressor feature importance shape", feature_importance.size() == static_cast<Index>(model.get_unique_term_affiliations().size()));
         check("regressor term importance shape", term_importance.size() == static_cast<Index>(model.terms.size()));
-        check("regressor local contribution shapes", local_features.rows() == fixture.test.rows() && local_features.cols() == fixture.test.cols());
+        check("regressor local contribution shapes", local_features.rows() == fixture.test.rows() && local_features.cols() == static_cast<Index>(model.get_unique_term_affiliations().size()));
         check("regressor local term contribution shape", local_terms.rows() == fixture.test.rows() && local_terms.cols() == static_cast<Index>(model.terms.size()));
         check("regressor term output shape", terms.rows() == fixture.test.rows() && terms.cols() == static_cast<Index>(model.terms.size()));
         check("regressor metadata lengths agree", model.get_term_names().size() == model.terms.size() + 1 && model.get_term_coefficients().size() == static_cast<Index>(model.terms.size() + 1) && model.get_term_affiliations().size() == model.terms.size());
         check("regressor reports optimal m", model.get_optimal_m() <= model.m);
         check("regressor reports validation metric", model.get_validation_tuning_metric() == "default");
-        check("regressor feature getter shape", model.get_feature_importance().size() == fixture.test.cols());
+        check("regressor feature getter shape", model.get_feature_importance().size() == static_cast<Index>(model.get_unique_term_affiliations().size()));
         check("regressor term getter shape", model.get_term_importance().size() == static_cast<Index>(model.terms.size()));
         check("regressor predictor metadata shape", model.get_term_main_predictor_indexes().size() == static_cast<Index>(model.terms.size()) && model.get_term_interaction_levels().size() == static_cast<Index>(model.terms.size()));
         check("regressor unique affiliations are available", model.get_unique_term_affiliations().size() == model.get_base_predictors_in_each_unique_term_affiliation().size());
@@ -430,7 +430,7 @@ class Tests
         check("classifier probability shape", probabilities.rows() == fixture.test.rows() && probabilities.cols() == 2);
         check("classifier probabilities normalize", ((probabilities.rowwise().sum().array() - 1.0).abs() < 1e-8).all());
         check("classifier predictions shape", predictions.size() == static_cast<size_t>(fixture.test.rows()));
-        check("classifier local contribution shape", local_features.rows() == fixture.test.rows() && local_features.cols() == fixture.test.cols());
+        check("classifier local contribution shape", local_features.rows() == fixture.test.rows() && local_features.cols() == static_cast<Index>(classifier.get_unique_term_affiliations().size()));
         check("classifier dataframe probabilities match matrix", approximately_equal_matrix(probabilities, frame_classifier.predict_class_probabilities(test_frame), 1e-7));
         check("classifier dataframe predictions match matrix", predictions == frame_classifier.predict(test_frame));
         check("classifier dataframe contributions have expected shape", frame_classifier.calculate_local_feature_contribution(test_frame).rows() == fixture.test.rows());
@@ -438,7 +438,7 @@ class Tests
                                                                          { return std::find(classifier.categories.begin(), classifier.categories.end(), value) != classifier.categories.end(); }));
         check("classifier cv error is finite", std::isfinite(classifier.get_cv_error()));
         check("classifier validation steps are available", classifier.get_validation_error_steps().rows() > 0 && classifier.get_validation_error_steps().cols() > 0);
-        check("classifier feature importance shape", classifier.get_feature_importance().size() == fixture.test.cols());
+        check("classifier feature importance shape", classifier.get_feature_importance().size() == static_cast<Index>(classifier.get_unique_term_affiliations().size()));
         check("classifier logit models are available", classifier.get_logit_model(classifier.categories.front()).get_num_cv_folds() == classifier.cv_folds);
         classifier.clear_cv_results();
         check("classifier clears cv results", classifier.get_logit_model(classifier.categories.front()).get_num_cv_folds() == 0);
@@ -545,6 +545,100 @@ class Tests
         check("term evaluates both branches", contribution.size() == 2 && contribution(0) != contribution(1));
     }
 
+    // Compares with a weighted least squares fit of an intercept and each possible term
+    void split_point_search_finds_the_best_term()
+    {
+        const Index rows{60};
+        MatrixXd x(rows, 2);
+        VectorXd gradient(rows), weights(rows);
+        for (Index row = 0; row < rows; ++row)
+        {
+            x(row, 0) = 1000.0 + static_cast<double>((row * 7) % 30);
+            x(row, 1) = static_cast<double>(row % 4);
+            weights[row] = 0.5 + static_cast<double>(row % 3);
+            gradient[row] = 3.0 + 2.0 * std::max(x(row, 0) - 1012.0, 0.0) * (x(row, 1) > 1.0) + std::sin(static_cast<double>(row));
+        }
+        const Term given_term{1, std::vector<Term>(0), 1.0, true, 1.0};
+        for (auto &term : {Term(0), Term(0, {given_term})})
+        {
+            Term estimated{term};
+            estimated.estimate_split_point(x, gradient, weights, 300, 1.0, 5, false, 0.0, 0.0, 0.0, 1.0);
+
+            double lowest_error{std::numeric_limits<double>::infinity()};
+            double best_coefficient{0.0};
+            double best_mean{0.0};
+            for (int candidate = -1; candidate < 60; ++candidate)
+            {
+                Term alternative{term};
+                if (candidate >= 0)
+                {
+                    alternative.split_point = 1000.0 + candidate / 2;
+                    alternative.direction_right = candidate % 2 == 1;
+                    double rows_in_split{0.0};
+                    double rows_not_in_split{0.0};
+                    for (Index row = 0; row < rows; ++row)
+                    {
+                        if (term.given_terms.size() > 0 && x(row, 1) <= 1.0)
+                            continue;
+                        bool is_in_split{alternative.direction_right ? x(row, 0) > alternative.split_point : x(row, 0) < alternative.split_point};
+                        (is_in_split ? rows_in_split : rows_not_in_split) += 1.0;
+                    }
+                    if (rows_in_split < 5.0 || rows_not_in_split < 5.0)
+                        continue;
+                }
+                const ArrayXd values{alternative.calculate(x).array()};
+                const double mean{(values * weights.array()).sum() / weights.sum()};
+                const double gradient_mean{gradient.dot(weights) / weights.sum()};
+                const double coefficient{((values - mean) * (gradient.array() - gradient_mean) * weights.array()).sum() / ((values - mean).square() * weights.array()).sum()};
+                const double error{((gradient.array() - gradient_mean - coefficient * (values - mean)).square() * weights.array()).sum()};
+                if (error < lowest_error)
+                {
+                    lowest_error = error;
+                    best_coefficient = coefficient;
+                    best_mean = mean;
+                }
+            }
+            check("split point search finds the lowest error", is_approximately_equal(estimated.split_point_search_errors_sum, lowest_error, 1e-8));
+            check("split point search finds the least squares coefficient", is_approximately_equal(estimated.coefficient, best_coefficient, 1e-8));
+            check("split point search finds the average value of the term", is_approximately_equal(estimated.mean_of_values, best_mean, 1e-8));
+        }
+    }
+
+    void training_cache_does_not_influence_estimates()
+    {
+        const Eigen::Index rows{200};
+        MatrixXd x(rows, 2);
+        VectorXd gradient(rows);
+        VectorXd weights(rows);
+        for (Eigen::Index i = 0; i < rows; ++i)
+        {
+            x(i, 0) = static_cast<double>((i * 37) % 23) - 11.0; // Has ties
+            x(i, 1) = std::sin(static_cast<double>(i));
+            weights[i] = 0.5 + static_cast<double>(i % 3);
+        }
+
+        TrainingCache cache{x, 20};
+        const Term given_term{1, std::vector<Term>(0), 0.1, true, 1.0};
+        std::vector<Term> cached{Term(0), Term(1), Term(0, {given_term})};
+        std::vector<Term> uncached{cached};
+        bool identical{true};
+        for (int step = 0; step < 3; ++step)
+        {
+            for (Eigen::Index i = 0; i < rows; ++i)
+                gradient[i] = std::max(x(i, 0), 1.0) * (x(i, 1) > 0.1 ? 1.0 : 0.2) + std::cos(static_cast<double>(i * (step + 1)));
+            cache.begin_estimation(gradient, weights);
+            for (size_t i = 0; i < cached.size(); ++i)
+            {
+                cached[i].estimate_split_point(x, gradient, weights, 20, 0.5, 5, false, 0.0, 0.0, 0.0001, 1.0, false, &cache);
+                uncached[i].estimate_split_point(x, gradient, weights, 20, 0.5, 5, false, 0.0, 0.0, 0.0001, 1.0);
+                identical = identical && cached[i] == uncached[i] && cached[i].coefficient == uncached[i].coefficient &&
+                            cached[i].split_point_search_errors_sum == uncached[i].split_point_search_errors_sum &&
+                            std::isfinite(cached[i].split_point_search_errors_sum);
+            }
+        }
+        check("training cache does not influence estimates", identical);
+    }
+
     void ridge_bins_and_interactions()
     {
         MatrixXd x(12, 1);
@@ -557,8 +651,14 @@ class Tests
         Term unregularized(0), regularized(0);
         unregularized.estimate_split_point(x, gradient, weights, 4, 0.5, 2, false, 0.0, 0.0, 0.0, 1.0);
         regularized.estimate_split_point(x, gradient, weights, 4, 0.5, 2, false, 0.0, 0.0, 10.0, 1.0);
-        check("term creates bins", unregularized.bins_start_index.size() > 1 && unregularized.bins_end_index.size() == unregularized.bins_start_index.size());
-        check("term bin split points align", unregularized.bins_split_points_left.size() == unregularized.bins_split_points_right.size() && unregularized.values_discretized.size() == static_cast<Index>(unregularized.bins_start_index.size()));
+        PredictorBins one_bin_per_value{calculate_predictor_bins(x.col(0), 300)};
+        check("each distinct value gets a bin when there are enough bins", one_bin_per_value.size() == 12 && one_bin_per_value.lower == one_bin_per_value.upper && one_bin_per_value.has_zero);
+        PredictorBins few_bins{calculate_predictor_bins(x.col(0), 4)};
+        check("bins are of equal size", few_bins.lower == std::vector<double>{0.0, 3.0, 6.0, 9.0} && few_bins.upper == std::vector<double>{2.0, 5.0, 8.0, 11.0});
+        VectorXd tied_values(6);
+        tied_values << 1.0, 1.0, 1.0, 1.0, 2.0, 3.0;
+        PredictorBins tied_bins{calculate_predictor_bins(tied_values, 2)};
+        check("bins never split equal values", tied_bins.size() == 2 && tied_bins.lower == std::vector<double>{1.0, 2.0} && tied_bins.upper == std::vector<double>{1.0, 3.0});
         check("ridge penalty produces finite coefficient", std::isfinite(unregularized.coefficient) && std::isfinite(regularized.coefficient));
         check("ridge penalty affects coefficient estimation", !is_approximately_equal(unregularized.coefficient, regularized.coefficient, 1e-8));
 
@@ -876,6 +976,10 @@ public:
              { cv_and_term_behavior(); });
         test("ridge bins and interactions", [this]
              { ridge_bins_and_interactions(); });
+        test("split point search finds the best term", [this]
+             { split_point_search_finds_the_best_term(); });
+        test("training cache does not influence estimates", [this]
+             { training_cache_does_not_influence_estimates(); });
         test("validation and edge cases", [this]
              { validation_and_edge_cases(); });
         test("time limit", [this]

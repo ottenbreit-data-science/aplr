@@ -36,6 +36,9 @@ bool is_approximately_equal(double a, double b, double tolerance = std::numeric_
 
 bool is_approximately_zero(double a, double tolerance = std::numeric_limits<double>::epsilon())
 {
+    // Equivalent to is_approximately_equal(a, 0.0, tolerance) when the tolerance is less than one
+    if (tolerance < 1.0)
+        return std::fabs(a) <= tolerance;
     return is_approximately_equal(a, 0.0, tolerance);
 }
 
@@ -119,9 +122,16 @@ VectorXd calculate_gamma_errors(const VectorXd &y, const VectorXd &predicted)
     return errors;
 }
 
+// Equivalent to base.pow(exponent) for positive bases, but faster because it is vectorized
+ArrayXd calculate_power_of_positive_values(const ArrayXd &base, double exponent)
+{
+    return (exponent * base.log()).exp();
+}
+
 VectorXd calculate_tweedie_errors(const VectorXd &y, const VectorXd &predicted, double dispersion_parameter = 1.5)
 {
-    VectorXd errors{-y.array() * predicted.array().pow(1 - dispersion_parameter) / (1 - dispersion_parameter) + predicted.array().pow(2 - dispersion_parameter) / (2 - dispersion_parameter)};
+    const ArrayXd power{calculate_power_of_positive_values(predicted.array(), 1 - dispersion_parameter)};
+    VectorXd errors{-y.array() * power / (1 - dispersion_parameter) + power * predicted.array() / (2 - dispersion_parameter)};
     return errors;
 }
 
@@ -386,13 +396,25 @@ VectorXd transform_linear_predictor_to_predictions(const VectorXd &linear_predic
     return VectorXd(0);
 }
 
-VectorXi sort_indexes_ascending(const VectorXd &sort_based_on_me)
+VectorXi sort_indexes_ascending(const Ref<const VectorXd> &sort_based_on_me)
 {
-    VectorXi idx(sort_based_on_me.size());
-    std::iota(idx.begin(), idx.end(), 0);
+    struct ValueAndIndex
+    {
+        double value;
+        int index;
+    };
 
-    std::sort(idx.begin(), idx.end(), [&sort_based_on_me](size_t i1, size_t i2)
-              { return sort_based_on_me(i1) < sort_based_on_me(i2); });
+    // Sorting values together with indexes is faster than looking up values by index in the comparisons
+    std::vector<ValueAndIndex> values_and_indexes(sort_based_on_me.size());
+    for (size_t i = 0; i < values_and_indexes.size(); ++i)
+        values_and_indexes[i] = {sort_based_on_me[i], static_cast<int>(i)};
+
+    std::sort(values_and_indexes.begin(), values_and_indexes.end(), [](const ValueAndIndex &a, const ValueAndIndex &b)
+              { return a.value < b.value; });
+
+    VectorXi idx(sort_based_on_me.size());
+    for (size_t i = 0; i < values_and_indexes.size(); ++i)
+        idx[i] = values_and_indexes[i].index;
 
     return idx;
 }
@@ -429,12 +451,6 @@ void save_as_csv_file(std::string fileName, MatrixXd matrix)
         file << matrix.format(CSVFormat);
         file.close();
     }
-}
-
-template <typename T> // Type must implement a size() method
-size_t calculate_max_index_in_vector(T &vector)
-{
-    return vector.size() - static_cast<size_t>(1);
 }
 
 template <typename T> // Type must be an Eigen Matrix or Vector

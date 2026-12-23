@@ -7,21 +7,9 @@
 #include "../dependencies/eigen-3.4.0/Eigen/Dense"
 #include "functions.h"
 #include "constants.h"
+#include "TrainingCache.h"
 
 using namespace Eigen;
-
-struct RowsToZeroOutAndNotDueToGivenTerms
-{
-    VectorXi zeroed;
-    VectorXi not_zeroed;
-};
-
-struct SortedData
-{
-    VectorXd values_sorted{VectorXd(0)};
-    VectorXd negative_gradient_sorted{VectorXd(0)};
-    VectorXd sample_weight_sorted{VectorXd(0)};
-};
 
 struct InteractionConstraintsTest
 {
@@ -29,19 +17,45 @@ struct InteractionConstraintsTest
     bool at_least_one_term_found_in_combination;
 };
 
+// Weighted sums over all rows of the values of a term (z), their squares and their products with the negative gradient.
+struct TermSums
+{
+    double weight{0.0};
+    double z{0.0};
+    double zz{0.0};
+    double gradient{0.0};
+    double z_gradient{0.0};
+
+    // Adds a constant to the values
+    void shift(double constant)
+    {
+        zz += constant * (2.0 * z + constant * weight);
+        z += constant * weight;
+        z_gradient += constant * gradient;
+    }
+
+    void add(const TermSums &other)
+    {
+        weight += other.weight;
+        z += other.z;
+        zz += other.zz;
+        gradient += other.gradient;
+        z_gradient += other.z_gradient;
+    }
+};
+
+struct CoefficientEstimate
+{
+    double coefficient{0.0};
+    double mean_of_values{0.0};
+    double error{std::numeric_limits<double>::infinity()};
+};
+
 class Term
 {
 private:
-    RowsToZeroOutAndNotDueToGivenTerms rows_to_zero_out_and_not_due_to_given_terms;
-    size_t max_index;
-    size_t max_index_discretized;
     size_t min_observations_in_split;
-    size_t bins;
     double v;
-    double error_where_given_terms_are_zero;
-    SortedData sorted_vectors;
-    VectorXd negative_gradient_discretized;
-    std::vector<size_t> observations_in_bins;
     int monotonic_constraint;
     int interaction_constraint;
     bool linear_effects_only_in_this_boosting_step;
@@ -50,27 +64,18 @@ private:
     double ridge_penalty;
     double ridge_penalty_weight;
 
-    void calculate_error_where_given_terms_are_zero(const VectorXd &negative_gradient, const VectorXd &sample_weight);
-    void initialize_parameters_in_estimate_split_point(size_t bins, double v, size_t min_observations_in_split,
-                                                       bool linear_effects_only_in_this_boosting_step,
-                                                       double penalty_for_non_linearity, double penalty_for_interactions,
-                                                       double ridge_penalty, double ridge_penalty_weight);
-    void adjust_min_observations_in_split_to_avoid_computational_errors(size_t min_observations_in_split);
-    void sort_vectors_ascending_by_base_term(const MatrixXd &X, const VectorXd &negative_gradient, const VectorXd &sample_weight);
-    SortedData sort_data(const VectorXd &values_to_sort, const VectorXd &negative_gradient_to_sort, const VectorXd &sample_weight_to_sort);
-    void setup_bins();
-    void discretize_data_by_bin();
-    void estimate_split_point_on_discretized_data();
-    void estimate_coefficient_and_error(const VectorXd &x, const VectorXd &y, const VectorXd &sample_weight, double error_added = 0.0);
+    void find_best_split_point(const PredictorBins &bins, const std::vector<WeightSums> &weight_sums, const std::vector<GradientSums> &gradient_sums,
+                               const TrainingCache &cache);
+    void estimate_coefficient_only(const MatrixXd &X, const GivenTermRows *rows, const VectorXd &sample_weight, const TrainingCache &cache);
+    CoefficientEstimate estimate_coefficient(const TermSums &sums, const TrainingCache &cache, double learning_rate);
+    void use_estimate(const CoefficientEstimate &estimate);
     double calculate_penalty_factor_due_to_non_linearity_and_interactions();
     void prune_given_terms();
-    double estimate_coefficient(const VectorXd &x, const VectorXd &y, const VectorXd &sample_weight = VectorXd(0));
-    void cleanup_after_estimate_split_point();
-    void cleanup_after_fit();
     void cleanup_when_this_term_was_added_as_a_given_term();
     void make_term_ineligible();
-    void determine_if_can_be_used_as_a_given_term(const VectorXd &x);
-    bool coefficient_adheres_to_monotonic_constraint();
+    void mark_rows_where_this_term_is_zero(const MatrixXd &X, std::vector<char> &row_is_not_zeroed) const;
+    void add_to_cache_key(TrainingCache::Key &key) const;
+    bool coefficient_adheres_to_monotonic_constraint(double coefficient);
     InteractionConstraintsTest test_interaction_constraints(const std::vector<size_t> &legal_interaction_combination);
     std::vector<size_t> get_unique_base_terms_used_in_this_term();
     bool term_uses_just_these_predictors(const std::vector<size_t> &predictor_indexes);
@@ -84,13 +89,8 @@ public:
     double coefficient;
     VectorXd coefficient_steps;
     double split_point_search_errors_sum;
-    std::vector<size_t> bins_start_index;
-    std::vector<size_t> bins_end_index;
-    std::vector<double> bins_split_points_left;
-    std::vector<double> bins_split_points_right;
+    double mean_of_values; // Weighted average of the values of this term when the coefficient was estimated
     size_t ineligible_boosting_steps;
-    VectorXd values_discretized;
-    VectorXd sample_weight_discretized;
     bool can_be_used_as_a_given_term;
     double estimated_term_importance;
     std::string predictor_affiliation;
@@ -105,10 +105,10 @@ public:
     void estimate_split_point(const MatrixXd &X, const VectorXd &negative_gradient, const VectorXd &sample_weight, size_t bins, double v,
                               size_t min_observations_in_split, bool linear_effects_only_in_this_boosting_step,
                               double penalty_for_non_linearity, double penalty_for_interactions, double ridge_penalty,
-                              double ridge_penalty_weight, bool estimate_coefficient_only = false);
+                              double ridge_penalty_weight, bool estimate_coefficient_only = false, TrainingCache *cache = nullptr);
     size_t get_interaction_level();
-    VectorXd calculate_without_interactions(const VectorXd &x);
-    void calculate_rows_to_zero_out_and_not_due_to_given_terms(const MatrixXd &X);
+    VectorXd calculate_without_interactions(const Ref<const VectorXd> &x);
+    GivenTermRows calculate_rows_not_zeroed_by_given_terms(const MatrixXd &X) const;
     bool get_can_be_used_as_a_given_term();
     void set_monotonic_constraint(int constraint);
     int get_monotonic_constraint();
@@ -121,7 +121,7 @@ public:
 
 Term::Term(size_t base_term, const std::vector<Term> &given_terms, double split_point, bool direction_right, double coefficient)
     : name{""}, base_term{base_term}, given_terms{given_terms}, split_point{split_point}, direction_right{direction_right}, coefficient{coefficient},
-      split_point_search_errors_sum{std::numeric_limits<double>::infinity()}, ineligible_boosting_steps{0}, can_be_used_as_a_given_term{false},
+      split_point_search_errors_sum{std::numeric_limits<double>::infinity()}, mean_of_values{0.0}, ineligible_boosting_steps{0}, can_be_used_as_a_given_term{false},
       monotonic_constraint{0}, interaction_constraint{0}, estimated_term_importance{NAN_DOUBLE}
 {
 }
@@ -129,6 +129,7 @@ Term::Term(size_t base_term, const std::vector<Term> &given_terms, double split_
 Term::Term(const Term &other)
     : name{other.name}, base_term{other.base_term}, given_terms{other.given_terms}, split_point{other.split_point}, direction_right{other.direction_right},
       coefficient{other.coefficient}, coefficient_steps{other.coefficient_steps}, split_point_search_errors_sum{other.split_point_search_errors_sum},
+      mean_of_values{other.mean_of_values},
       ineligible_boosting_steps{0}, can_be_used_as_a_given_term{other.can_be_used_as_a_given_term}, monotonic_constraint{other.monotonic_constraint},
       interaction_constraint{other.interaction_constraint}, estimated_term_importance{other.estimated_term_importance},
       predictor_affiliation{other.predictor_affiliation}
@@ -141,9 +142,9 @@ Term::~Term()
 
 bool Term::equals_not_comparing_given_terms(const Term &p1, const Term &p2)
 {
-    bool split_point_and_direction{(is_approximately_equal(p1.split_point, p2.split_point) && p1.direction_right == p2.direction_right) || (std::isnan(p1.split_point) && std::isnan(p2.split_point))};
-    bool base_term{p1.base_term == p2.base_term};
-    return split_point_and_direction && base_term;
+    if (p1.base_term != p2.base_term)
+        return false;
+    return (is_approximately_equal(p1.split_point, p2.split_point) && p1.direction_right == p2.direction_right) || (std::isnan(p1.split_point) && std::isnan(p2.split_point));
 }
 
 bool Term::equals_given_terms(const Term &p1, const Term &p2)
@@ -175,15 +176,13 @@ bool Term::equals_given_terms(const Term &p1, const Term &p2)
 
 bool operator==(const Term &p1, const Term &p2)
 {
-    bool cmp_ex_given_terms{Term::equals_not_comparing_given_terms(p1, p2)};
-    bool cmp_given_terms{Term::equals_given_terms(p1, p2)};
-    return cmp_ex_given_terms && cmp_given_terms;
+    return Term::equals_not_comparing_given_terms(p1, p2) && Term::equals_given_terms(p1, p2);
 }
 
 void Term::estimate_split_point(const MatrixXd &X, const VectorXd &negative_gradient, const VectorXd &sample_weight, size_t bins, double v,
                                 size_t min_observations_in_split, bool linear_effects_only_in_this_boosting_step,
                                 double penalty_for_non_linearity, double penalty_for_interactions, double ridge_penalty,
-                                double ridge_penalty_weight, bool estimate_coefficient_only)
+                                double ridge_penalty_weight, bool estimate_coefficient_only, TrainingCache *cache)
 {
     bool learning_rate_is_zero{is_approximately_zero(v)};
     if (learning_rate_is_zero)
@@ -192,79 +191,277 @@ void Term::estimate_split_point(const MatrixXd &X, const VectorXd &negative_grad
         return;
     }
 
-    calculate_rows_to_zero_out_and_not_due_to_given_terms(X);
+    std::unique_ptr<TrainingCache> temporary_cache;
+    if (cache == nullptr)
+    {
+        temporary_cache = std::make_unique<TrainingCache>(X, bins);
+        temporary_cache->begin_estimation(negative_gradient, sample_weight);
+        cache = temporary_cache.get();
+    }
 
-    bool too_few_observations{static_cast<size_t>(rows_to_zero_out_and_not_due_to_given_terms.not_zeroed.size()) < min_observations_in_split};
+    TrainingCache::Key given_terms_key;
+    std::shared_ptr<const GivenTermRows> rows; // Not set if there are no given terms
+    if (given_terms.size() > 0)
+    {
+        for (auto &given_term : given_terms)
+            given_term.add_to_cache_key(given_terms_key);
+        rows = cache->get_rows(given_terms_key, [&]
+                               { return calculate_rows_not_zeroed_by_given_terms(X); });
+    }
+
+    const size_t number_of_rows{rows ? rows->size() : static_cast<size_t>(X.rows())};
+    bool too_few_observations{number_of_rows < std::max(min_observations_in_split, static_cast<size_t>(1))};
     if (too_few_observations)
     {
         make_term_ineligible();
         return;
     }
 
-    initialize_parameters_in_estimate_split_point(bins, v, min_observations_in_split, linear_effects_only_in_this_boosting_step,
-                                                  penalty_for_non_linearity, penalty_for_interactions, ridge_penalty, ridge_penalty_weight);
-    calculate_error_where_given_terms_are_zero(negative_gradient, sample_weight);
-    sort_vectors_ascending_by_base_term(X, negative_gradient, sample_weight);
-    if (!estimate_coefficient_only)
+    this->v = v;
+    this->min_observations_in_split = std::max(min_observations_in_split, static_cast<size_t>(1));
+    this->linear_effects_only_in_this_boosting_step = linear_effects_only_in_this_boosting_step;
+    this->penalty_for_non_linearity = penalty_for_non_linearity;
+    this->penalty_for_interactions = penalty_for_interactions;
+    this->ridge_penalty = ridge_penalty;
+    this->ridge_penalty_weight = ridge_penalty_weight;
+
+    if (estimate_coefficient_only)
     {
-        setup_bins();
-        bool too_few_bins_for_main_effect{bins_start_index.size() <= 1 && get_interaction_level() == 0};
-        if (too_few_bins_for_main_effect)
-        {
-            make_term_ineligible();
-            return;
-        }
-        discretize_data_by_bin();
-        estimate_split_point_on_discretized_data();
+        this->estimate_coefficient_only(X, rows.get(), sample_weight, *cache);
+        return;
     }
-    estimate_coefficient_and_error(calculate_without_interactions(sorted_vectors.values_sorted), sorted_vectors.negative_gradient_sorted,
-                                   sorted_vectors.sample_weight_sorted, error_where_given_terms_are_zero);
-    cleanup_after_estimate_split_point();
-    determine_if_can_be_used_as_a_given_term(X.col(base_term));
+
+    const PredictorBins &predictor_bins{cache->get_predictor_bins(base_term)};
+    bool too_few_bins_for_main_effect{predictor_bins.size() <= 1 && get_interaction_level() == 0};
+    if (too_few_bins_for_main_effect)
+    {
+        make_term_ineligible();
+        return;
+    }
+
+    std::shared_ptr<const std::vector<WeightSums>> weight_sums{cache->get_weight_sums(base_term, rows.get(), given_terms_key)};
+    thread_local std::vector<GradientSums> gradient_sums;
+    cache->calculate_gradient_sums(base_term, rows.get(), gradient_sums);
+    find_best_split_point(predictor_bins, *weight_sums, gradient_sums, *cache);
+    bool linear_effect{std::isnan(split_point)};
+    can_be_used_as_a_given_term = linear_effect ? predictor_bins.has_zero : true;
+    prune_given_terms();
 }
 
-void Term::calculate_rows_to_zero_out_and_not_due_to_given_terms(const MatrixXd &X)
+// The coefficient is estimated jointly with an intercept. The latter is not a part of the term, but causes values to be centered. Because values
+// are linear between split points, sums over bins provide the exact solution for each split point in constant time.
+void Term::find_best_split_point(const PredictorBins &bins, const std::vector<WeightSums> &weight_sums, const std::vector<GradientSums> &gradient_sums,
+                                 const TrainingCache &cache)
 {
-    bool term_has_given_terms{given_terms.size() > 0};
-    if (term_has_given_terms)
+    const size_t number_of_bins{bins.size()};
+    split_point = NAN_DOUBLE;
+    direction_right = false;
+    CoefficientEstimate best_estimate;
+
+    // Sums for a bin when the value of the term is x minus reference
+    auto get_bin_sums = [&](size_t bin, double reference)
     {
-        VectorXi non_zero_values{VectorXi::Constant(X.rows(), 1)};
-        for (auto &given_term : given_terms)
+        TermSums sums;
+        sums.weight = weight_sums[bin].weight;
+        sums.z = weight_sums[bin].x;
+        sums.zz = weight_sums[bin].xx;
+        sums.gradient = gradient_sums[bin].gradient;
+        sums.z_gradient = gradient_sums[bin].x_gradient;
+        sums.shift(bins.lower[bin] - reference);
+        return sums;
+    };
+
+    bool linear_effect_is_eligible{true};
+    for (auto &given_term : given_terms)
+    {
+        if (base_term == given_term.base_term)
+            linear_effect_is_eligible = false;
+    }
+    if (linear_effect_is_eligible)
+    {
+        // Without given terms the estimate does not depend on the reference, except for the average value
+        const double reference{given_terms.size() == 0 ? bins.lower[number_of_bins / 2] : 0.0};
+        TermSums sums;
+        for (size_t bin = 0; bin < number_of_bins; ++bin)
+            sums.add(get_bin_sums(bin, reference));
+        best_estimate = estimate_coefficient(sums, cache, v * calculate_penalty_factor_due_to_non_linearity_and_interactions());
+        best_estimate.mean_of_values += reference;
+    }
+
+    bool non_linear_effects_are_allowed{!linear_effects_only_in_this_boosting_step && std::isless(penalty_for_non_linearity, 1.0)};
+    if (non_linear_effects_are_allowed)
+    {
+        double total_count{0.0};
+        for (auto &sums : weight_sums)
+            total_count += sums.count;
+        const double min_count{static_cast<double>(min_observations_in_split)};
+        double best_split_point{NAN_DOUBLE};
+        bool best_direction_right{false};
+
+        split_point = bins.lower[0]; // Any finite value. The penalty factor depends on whether the term is non-linear.
+        const double learning_rate{v * calculate_penalty_factor_due_to_non_linearity_and_interactions()};
+
+        // min(x - split_point, 0)
+        TermSums left_sums;
+        double count{0.0};
+        for (size_t bin = 1; bin < number_of_bins; ++bin)
         {
-            VectorXd values_given_term{given_term.calculate(X)};
-            for (Eigen::Index i = 0; i < X.rows(); ++i)
+            const double candidate{bins.lower[bin]};
+            if (bin > 1)
+                left_sums.shift(bins.lower[bin - 1] - candidate);
+            left_sums.add(get_bin_sums(bin - 1, candidate));
+            count += weight_sums[bin - 1].count;
+            bool is_eligible{count >= min_count && total_count - count >= min_count && weight_sums[bin].count > 0.0};
+            if (!is_eligible)
+                continue;
+            CoefficientEstimate estimate{estimate_coefficient(left_sums, cache, learning_rate)};
+            if (std::isless(estimate.error, best_estimate.error))
             {
-                if (is_approximately_zero(values_given_term[i]))
-                {
-                    non_zero_values[i] = 0;
-                }
+                best_estimate = estimate;
+                best_split_point = candidate;
+                best_direction_right = false;
             }
         }
-        rows_to_zero_out_and_not_due_to_given_terms.not_zeroed.resize(non_zero_values.sum());
-        rows_to_zero_out_and_not_due_to_given_terms.zeroed.resize(X.rows() - rows_to_zero_out_and_not_due_to_given_terms.not_zeroed.rows());
-        size_t count_zeroed{0};
-        size_t count_not_zeroed{0};
-        for (Eigen::Index i = 0; i < X.rows(); ++i)
+
+        // max(x - split_point, 0)
+        TermSums right_sums;
+        count = 0.0;
+        for (size_t bin = number_of_bins - 1; bin > 0; --bin)
         {
-            bool value_is_non_zero{non_zero_values[i] == 1};
-            if (value_is_non_zero)
+            const double candidate{bins.upper[bin - 1]};
+            if (bin < number_of_bins - 1)
+                right_sums.shift(bins.upper[bin] - candidate);
+            right_sums.add(get_bin_sums(bin, candidate));
+            count += weight_sums[bin].count;
+            bool is_eligible{count >= min_count && total_count - count >= min_count && weight_sums[bin - 1].count > 0.0};
+            if (!is_eligible)
+                continue;
+            CoefficientEstimate estimate{estimate_coefficient(right_sums, cache, learning_rate)};
+            if (std::isless(estimate.error, best_estimate.error))
             {
-                rows_to_zero_out_and_not_due_to_given_terms.not_zeroed[count_not_zeroed] = i;
-                ++count_not_zeroed;
-            }
-            else
-            {
-                rows_to_zero_out_and_not_due_to_given_terms.zeroed[count_zeroed] = i;
-                ++count_zeroed;
+                best_estimate = estimate;
+                best_split_point = candidate;
+                best_direction_right = true;
             }
         }
+
+        split_point = best_split_point;
+        direction_right = best_direction_right;
+    }
+
+    use_estimate(best_estimate);
+}
+
+void Term::estimate_coefficient_only(const MatrixXd &X, const GivenTermRows *rows, const VectorXd &sample_weight, const TrainingCache &cache)
+{
+    const VectorXd values{calculate_without_interactions(X.col(base_term))};
+    const VectorXd &weighted_gradient{cache.get_weighted_gradient()};
+    // Improves numerical precision. Without given terms the estimate does not depend on the reference, except for the average value.
+    const double reference{rows == nullptr ? values.mean() : 0.0};
+    TermSums sums;
+    auto add_row = [&](Eigen::Index row)
+    {
+        const double value{values[row] - reference};
+        const double weighted_value{value * sample_weight[row]};
+        sums.z += weighted_value;
+        sums.zz += value * weighted_value;
+        sums.z_gradient += value * weighted_gradient[row];
+    };
+    if (rows == nullptr)
+    {
+        for (Eigen::Index row = 0; row < values.size(); ++row)
+            add_row(row);
     }
     else
     {
-        rows_to_zero_out_and_not_due_to_given_terms.zeroed.resize(0);
-        rows_to_zero_out_and_not_due_to_given_terms.not_zeroed.resize(X.rows());
-        std::iota(rows_to_zero_out_and_not_due_to_given_terms.not_zeroed.begin(), rows_to_zero_out_and_not_due_to_given_terms.not_zeroed.end(), 0);
+        for (int row : *rows)
+            add_row(row);
     }
+    CoefficientEstimate estimate{estimate_coefficient(sums, cache, v * calculate_penalty_factor_due_to_non_linearity_and_interactions())};
+    estimate.mean_of_values += reference;
+    use_estimate(estimate);
+}
+
+CoefficientEstimate Term::estimate_coefficient(const TermSums &sums, const TrainingCache &cache, double learning_rate)
+{
+    CoefficientEstimate output;
+    const double mean{sums.z / cache.get_sum_weight()};
+    const double centered_zz{sums.zz - mean * sums.z};
+    const double centered_z_gradient{sums.z_gradient - mean * cache.get_sum_gradient()};
+    bool values_vary{centered_zz > 1e-12 * sums.zz};
+    if (!values_vary)
+        return output;
+
+    double denominator{centered_zz};
+    if (ridge_penalty > 0.0)
+        denominator += ridge_penalty * ridge_penalty_weight;
+    const double coefficient{learning_rate * (centered_z_gradient / denominator)};
+    if (std::isfinite(coefficient) && coefficient_adheres_to_monotonic_constraint(coefficient))
+    {
+        output.coefficient = coefficient;
+        output.mean_of_values = mean;
+        output.error = set_error_to_infinity_if_invalid(cache.get_null_error() - coefficient * (2.0 * centered_z_gradient - coefficient * centered_zz));
+    }
+    return output;
+}
+
+void Term::use_estimate(const CoefficientEstimate &estimate)
+{
+    coefficient = estimate.coefficient;
+    mean_of_values = estimate.mean_of_values;
+    split_point_search_errors_sum = estimate.error;
+}
+
+void Term::add_to_cache_key(TrainingCache::Key &key) const
+{
+    std::uint64_t split_point_bits;
+    std::memcpy(&split_point_bits, &split_point, sizeof(split_point_bits));
+    key.push_back(base_term);
+    key.push_back(split_point_bits);
+    key.push_back(direction_right ? 1 : 0);
+    key.push_back(given_terms.size());
+    for (auto &given_term : given_terms)
+        given_term.add_to_cache_key(key);
+}
+
+GivenTermRows Term::calculate_rows_not_zeroed_by_given_terms(const MatrixXd &X) const
+{
+    std::vector<char> row_is_not_zeroed(X.rows(), 1);
+    for (auto &given_term : given_terms)
+        given_term.mark_rows_where_this_term_is_zero(X, row_is_not_zeroed);
+
+    GivenTermRows output;
+    for (Eigen::Index row = 0; row < X.rows(); ++row)
+    {
+        if (row_is_not_zeroed[row])
+            output.push_back(static_cast<int>(row));
+    }
+    output.shrink_to_fit();
+    return output;
+}
+
+void Term::mark_rows_where_this_term_is_zero(const MatrixXd &X, std::vector<char> &row_is_not_zeroed) const
+{
+    const double *x{X.col(base_term).data()};
+    const double tolerance{std::numeric_limits<double>::epsilon()}; // As in is_approximately_zero
+    bool linear_effect{std::isnan(split_point)};
+    if (linear_effect)
+    {
+        for (Eigen::Index i = 0; i < X.rows(); ++i)
+            row_is_not_zeroed[i] &= static_cast<char>(!(std::fabs(x[i]) <= tolerance));
+    }
+    else if (direction_right)
+    {
+        for (Eigen::Index i = 0; i < X.rows(); ++i)
+            row_is_not_zeroed[i] &= static_cast<char>(x[i] - split_point > tolerance);
+    }
+    else
+    {
+        for (Eigen::Index i = 0; i < X.rows(); ++i)
+            row_is_not_zeroed[i] &= static_cast<char>(x[i] - split_point < -tolerance);
+    }
+    for (auto &given_term : given_terms)
+        given_term.mark_rows_where_this_term_is_zero(X, row_is_not_zeroed);
 }
 
 VectorXd Term::calculate(const MatrixXd &X)
@@ -274,20 +471,19 @@ VectorXd Term::calculate(const MatrixXd &X)
     bool has_given_terms{given_terms.size() > 0};
     if (has_given_terms)
     {
+        std::vector<char> row_is_not_zeroed(X.rows(), 1);
         for (auto &given_term : given_terms)
+            given_term.mark_rows_where_this_term_is_zero(X, row_is_not_zeroed);
+        for (Eigen::Index i = 0; i < values.size(); ++i)
         {
-            VectorXd values_given_term{given_term.calculate(X)};
-            for (Eigen::Index i = 0; i < values.size(); ++i)
-            {
-                if (is_approximately_zero(values_given_term[i]))
-                    values[i] = 0;
-            }
+            if (!row_is_not_zeroed[i])
+                values[i] = 0;
         }
     }
     return values;
 }
 
-VectorXd Term::calculate_without_interactions(const VectorXd &x)
+VectorXd Term::calculate_without_interactions(const Ref<const VectorXd> &x)
 {
     VectorXd values;
 
@@ -312,299 +508,6 @@ void Term::make_term_ineligible()
     ineligible_boosting_steps = std::numeric_limits<size_t>::max();
 }
 
-void Term::calculate_error_where_given_terms_are_zero(const VectorXd &negative_gradient, const VectorXd &sample_weight)
-{
-    error_where_given_terms_are_zero = 0;
-    bool rows_need_to_be_zeroed_due_to_given_terms{rows_to_zero_out_and_not_due_to_given_terms.zeroed.size() > 0};
-    if (rows_need_to_be_zeroed_due_to_given_terms)
-    {
-        for (Eigen::Index i = 0; i < rows_to_zero_out_and_not_due_to_given_terms.zeroed.size(); ++i)
-        {
-            error_where_given_terms_are_zero += calculate_error_one_observation(negative_gradient[rows_to_zero_out_and_not_due_to_given_terms.zeroed[i]], 0.0, sample_weight[rows_to_zero_out_and_not_due_to_given_terms.zeroed[i]]);
-        }
-    }
-}
-
-void Term::initialize_parameters_in_estimate_split_point(size_t bins, double v, size_t min_observations_in_split,
-                                                         bool linear_effects_only_in_this_boosting_step, double penalty_for_non_linearity,
-                                                         double penalty_for_interactions, double ridge_penalty, double ridge_penalty_weight)
-{
-    this->bins = bins;
-    this->v = v;
-    this->linear_effects_only_in_this_boosting_step = linear_effects_only_in_this_boosting_step;
-    this->penalty_for_non_linearity = penalty_for_non_linearity;
-    this->penalty_for_interactions = penalty_for_interactions;
-    this->ridge_penalty = ridge_penalty;
-    this->ridge_penalty_weight = ridge_penalty_weight;
-    adjust_min_observations_in_split_to_avoid_computational_errors(min_observations_in_split);
-    max_index = calculate_max_index_in_vector(rows_to_zero_out_and_not_due_to_given_terms.not_zeroed);
-}
-
-void Term::adjust_min_observations_in_split_to_avoid_computational_errors(size_t min_observations_in_split)
-{
-    this->min_observations_in_split = std::min(min_observations_in_split, static_cast<size_t>(rows_to_zero_out_and_not_due_to_given_terms.not_zeroed.size()));
-    this->min_observations_in_split = std::max(min_observations_in_split, static_cast<size_t>(1));
-}
-
-void Term::sort_vectors_ascending_by_base_term(const MatrixXd &X, const VectorXd &negative_gradient, const VectorXd &sample_weight)
-{
-    bool rows_need_to_be_zeroed_due_to_given_terms{rows_to_zero_out_and_not_due_to_given_terms.zeroed.size() > 0};
-    if (rows_need_to_be_zeroed_due_to_given_terms)
-    {
-        VectorXd values_subset(rows_to_zero_out_and_not_due_to_given_terms.not_zeroed.size());
-        VectorXd negative_gradient_subset(rows_to_zero_out_and_not_due_to_given_terms.not_zeroed.size());
-        VectorXd sample_weight_subset(rows_to_zero_out_and_not_due_to_given_terms.not_zeroed.size());
-        size_t count{0};
-        for (size_t i = 0; i <= max_index; ++i)
-        {
-            values_subset[count] = X.col(base_term)[rows_to_zero_out_and_not_due_to_given_terms.not_zeroed[i]];
-            negative_gradient_subset[count] = negative_gradient[rows_to_zero_out_and_not_due_to_given_terms.not_zeroed[i]];
-            sample_weight_subset[count] = sample_weight[rows_to_zero_out_and_not_due_to_given_terms.not_zeroed[i]];
-            ++count;
-        }
-        sorted_vectors = sort_data(values_subset, negative_gradient_subset, sample_weight_subset);
-    }
-    else
-        sorted_vectors = sort_data(X.col(base_term), negative_gradient, sample_weight);
-}
-
-SortedData Term::sort_data(const VectorXd &values_to_sort, const VectorXd &negative_gradient_to_sort, const VectorXd &sample_weight_to_sort)
-{
-    VectorXi values_sorted_index{sort_indexes_ascending(values_to_sort)};
-    SortedData output;
-    output.values_sorted.resize(values_sorted_index.size());
-    output.negative_gradient_sorted.resize(values_sorted_index.size());
-    output.sample_weight_sorted.resize(values_sorted_index.size());
-    size_t max_index{values_sorted_index.size() - static_cast<size_t>(1)};
-    for (size_t i = 0; i <= max_index; ++i)
-    {
-        output.values_sorted[i] = values_to_sort[values_sorted_index[i]];
-        output.negative_gradient_sorted[i] = negative_gradient_to_sort[values_sorted_index[i]];
-        output.sample_weight_sorted[i] = sample_weight_to_sort[values_sorted_index[i]];
-    }
-    return output;
-}
-
-void Term::setup_bins()
-{
-    bool bins_not_calculated_yet_or_wrongly_sized{bins_start_index.size() == 0};
-    if (bins_not_calculated_yet_or_wrongly_sized)
-    {
-        bins_start_index.reserve(bins + 1);
-        bins_end_index.reserve(bins + 1);
-        bins_start_index.push_back(0);
-
-        bool can_create_bins{bins > 1};
-        if (can_create_bins)
-        {
-            size_t start_row{min_observations_in_split};
-            size_t end_row{max_index + 1 - min_observations_in_split};
-
-            std::vector<size_t> potential_start_indexes;
-            potential_start_indexes.reserve(sorted_vectors.values_sorted.size());
-            for (size_t i = start_row; i <= end_row; ++i)
-            {
-                bool is_eligible_start_index{i > 0 && !is_approximately_equal(sorted_vectors.values_sorted[i], sorted_vectors.values_sorted[i - 1])};
-                if (is_eligible_start_index)
-                    potential_start_indexes.push_back(i);
-            }
-            size_t last_potential_start_index{potential_start_indexes.size() - 1};
-
-            bool potential_start_indexes_exist{potential_start_indexes.size() > 0};
-            bool fewer_start_indexes_than_bins{potential_start_indexes.size() < bins};
-            if (potential_start_indexes_exist)
-            {
-                if (fewer_start_indexes_than_bins)
-                {
-                    bins_start_index.insert(bins_start_index.end(), std::make_move_iterator(potential_start_indexes.begin()), std::make_move_iterator(potential_start_indexes.end()));
-                }
-                else if (bins == 2)
-                {
-                    bins_start_index.push_back(potential_start_indexes[0]);
-                }
-                else if (bins == 3)
-                {
-                    bins_start_index.push_back(potential_start_indexes[0]);
-                    bins_start_index.push_back(potential_start_indexes[last_potential_start_index]);
-                }
-                else
-                {
-                    bins_start_index.push_back(potential_start_indexes[0]); // First bin
-
-                    size_t observations_between_outer_start_indexes{potential_start_indexes[last_potential_start_index] - potential_start_indexes[0]};
-                    size_t bins_to_create{bins - 2};
-                    size_t desired_observations_in_bin{std::max((observations_between_outer_start_indexes) / bins_to_create + 1, static_cast<size_t>(1))};
-                    size_t desired_observations_in_second_last_bin{desired_observations_in_bin * 4 / 5};
-                    size_t index_of_start_index_for_previous_bin{0};
-                    size_t distance;
-                    size_t distance_to_end;
-                    for (size_t index_of_start_index = 1; index_of_start_index < last_potential_start_index - 1; ++index_of_start_index)
-                    {
-                        distance = potential_start_indexes[index_of_start_index] - potential_start_indexes[index_of_start_index_for_previous_bin];
-                        distance_to_end = potential_start_indexes[last_potential_start_index] - potential_start_indexes[index_of_start_index];
-                        bool can_add_bin{distance >= desired_observations_in_bin && distance_to_end >= desired_observations_in_second_last_bin};
-                        if (can_add_bin)
-                        {
-                            bins_start_index.push_back(potential_start_indexes[index_of_start_index]);
-                            index_of_start_index_for_previous_bin = index_of_start_index;
-                        }
-                    }
-
-                    bins_start_index.push_back(potential_start_indexes[last_potential_start_index]); // Last bin
-                }
-            }
-        }
-        bool start_indexes_exist{bins_start_index.size() > 0};
-        if (start_indexes_exist)
-        {
-            for (size_t i = 1; i < bins_start_index.size(); ++i)
-            {
-                bins_end_index.push_back(bins_start_index[i] - 1);
-            }
-            bins_end_index.push_back(max_index);
-        }
-        bins_start_index.shrink_to_fit();
-        bins_end_index.shrink_to_fit();
-
-        bins_split_points_left.reserve(bins_start_index.size());
-        bins_split_points_right.reserve(bins_start_index.size());
-        for (size_t i = 0; i < bins_start_index.size(); ++i)
-        {
-            if (bins_start_index[i] > 0 && bins_start_index[i] < max_index)
-            {
-                bins_split_points_left.push_back(sorted_vectors.values_sorted[bins_start_index[i]]);
-            }
-            if (bins_end_index[i] > 0 && bins_end_index[i] < max_index)
-            {
-                bins_split_points_right.push_back(sorted_vectors.values_sorted[bins_end_index[i]]);
-            }
-        }
-        bins_split_points_left.shrink_to_fit();
-        bins_split_points_right.shrink_to_fit();
-
-        observations_in_bins.reserve(bins_start_index.size());
-        for (size_t i = 0; i < bins_start_index.size(); ++i)
-        {
-            observations_in_bins.push_back(bins_end_index[i] - bins_start_index[i] + 1);
-        }
-    }
-}
-
-void Term::discretize_data_by_bin()
-{
-    bool calculate_if_it_has_not_been_done_before{values_discretized.size() == 0};
-    bool sample_weights_were_provided_by_user{sorted_vectors.sample_weight_sorted.size() > 0};
-    if (calculate_if_it_has_not_been_done_before)
-    {
-        values_discretized.resize(bins_start_index.size());
-        sample_weight_discretized.resize(bins_start_index.size());
-        for (size_t i = 0; i < bins_start_index.size(); ++i)
-        {
-            sample_weight_discretized[i] = sorted_vectors.sample_weight_sorted.block(bins_start_index[i], 0, observations_in_bins[i], 1).sum();
-            bool sample_weight_for_bin_is_positive{std::isgreater(sample_weight_discretized[i], 0.0)};
-            if (sample_weight_for_bin_is_positive)
-                values_discretized[i] = (sorted_vectors.values_sorted.block(bins_start_index[i], 0, observations_in_bins[i], 1).array() * sorted_vectors.sample_weight_sorted.block(bins_start_index[i], 0, observations_in_bins[i], 1).array()).sum() / sample_weight_discretized[i];
-            else
-                values_discretized[i] = sorted_vectors.values_sorted.block(bins_start_index[i], 0, observations_in_bins[i], 1).mean();
-        }
-    }
-    negative_gradient_discretized.resize(bins_start_index.size());
-    for (size_t i = 0; i < bins_start_index.size(); ++i)
-    {
-        bool sample_weight_for_bin_is_positive{std::isgreater(sample_weight_discretized[i], 0.0)};
-        if (sample_weight_for_bin_is_positive)
-            negative_gradient_discretized[i] = (sorted_vectors.negative_gradient_sorted.block(bins_start_index[i], 0, observations_in_bins[i], 1).array() * sorted_vectors.sample_weight_sorted.block(bins_start_index[i], 0, observations_in_bins[i], 1).array()).sum() / sample_weight_discretized[i];
-        else
-            negative_gradient_discretized[i] = sorted_vectors.negative_gradient_sorted.block(bins_start_index[i], 0, observations_in_bins[i], 1).mean();
-    }
-    max_index_discretized = calculate_max_index_in_vector(values_discretized);
-}
-
-void Term::estimate_split_point_on_discretized_data()
-{
-    split_point = NAN_DOUBLE;
-    double error_split_point_nan{std::numeric_limits<double>::infinity()};
-    bool linear_effect_is_eligible{true};
-    for (auto &given_term : given_terms)
-    {
-        bool a_given_term_with_the_same_base_term_already_exists{base_term == given_term.base_term};
-        if (a_given_term_with_the_same_base_term_already_exists)
-        {
-            linear_effect_is_eligible = false;
-            break;
-        }
-    }
-    if (linear_effect_is_eligible)
-    {
-        estimate_coefficient_and_error(calculate_without_interactions(values_discretized), negative_gradient_discretized, sample_weight_discretized);
-        error_split_point_nan = split_point_search_errors_sum;
-    }
-
-    bool non_linear_effects_are_allowed{!linear_effects_only_in_this_boosting_step && std::isless(penalty_for_non_linearity, 1.0)};
-    if (non_linear_effects_are_allowed)
-    {
-        double split_point_left{NAN_DOUBLE};
-        double error_min_left{error_split_point_nan};
-        for (auto bin = bins_split_points_left.rbegin(); bin != bins_split_points_left.rend(); ++bin)
-        {
-            split_point = *bin;
-            direction_right = false;
-            estimate_coefficient_and_error(calculate_without_interactions(values_discretized), negative_gradient_discretized, sample_weight_discretized);
-            if (std::isless(split_point_search_errors_sum, error_min_left))
-            {
-                error_min_left = split_point_search_errors_sum;
-                split_point_left = split_point;
-            }
-        }
-
-        double split_point_right{NAN_DOUBLE};
-        double error_min_right{error_split_point_nan};
-        for (auto &bin : bins_split_points_right)
-        {
-            split_point = bin;
-            direction_right = true;
-            estimate_coefficient_and_error(calculate_without_interactions(values_discretized), negative_gradient_discretized, sample_weight_discretized);
-            if (std::isless(split_point_search_errors_sum, error_min_right))
-            {
-                error_min_right = split_point_search_errors_sum;
-                split_point_right = split_point;
-            }
-        }
-
-        bool use_left_direction{std::isless(error_min_left, error_min_right)};
-        if (use_left_direction)
-        {
-            direction_right = false;
-            split_point = split_point_left;
-            split_point_search_errors_sum = error_min_left;
-        }
-        else
-        {
-            direction_right = true;
-            split_point = split_point_right;
-            split_point_search_errors_sum = error_min_right;
-        }
-    }
-
-    prune_given_terms();
-}
-
-void Term::estimate_coefficient_and_error(const VectorXd &x, const VectorXd &y, const VectorXd &sample_weight, double error_added)
-{
-    double penalty_factor{calculate_penalty_factor_due_to_non_linearity_and_interactions()};
-    coefficient = v * penalty_factor * estimate_coefficient(x, y, sample_weight);
-    if (std::isfinite(coefficient) && coefficient_adheres_to_monotonic_constraint())
-    {
-        VectorXd predictions{x * coefficient};
-        split_point_search_errors_sum = calculate_sum_error(calculate_errors(y, predictions, sample_weight, MSE_LOSS_FUNCTION)) + error_added;
-    }
-    else
-    {
-        coefficient = 0.0;
-        split_point_search_errors_sum = std::numeric_limits<double>::infinity();
-    }
-}
-
 double Term::calculate_penalty_factor_due_to_non_linearity_and_interactions()
 {
     double penalty_factor{1.0};
@@ -617,21 +520,7 @@ double Term::calculate_penalty_factor_due_to_non_linearity_and_interactions()
     return penalty_factor;
 }
 
-double Term::estimate_coefficient(const VectorXd &x, const VectorXd &y, const VectorXd &sample_weight)
-{
-    double numerator{0};
-    double denominator{0};
-    for (Eigen::Index i = 0; i < y.size(); ++i)
-    {
-        numerator += x[i] * y[i] * sample_weight[i];
-        denominator += x[i] * x[i] * sample_weight[i];
-    }
-    if (ridge_penalty > 0.0)
-        denominator += ridge_penalty * ridge_penalty_weight;
-    return numerator / denominator;
-}
-
-bool Term::coefficient_adheres_to_monotonic_constraint()
+bool Term::coefficient_adheres_to_monotonic_constraint(double coefficient)
 {
     bool coefficient_does_not_adhere_to_increasing_monotonic_constraint{monotonic_constraint > 0 && std::isless(coefficient, 0.0)};
     bool coefficient_does_not_adhere_to_decreasing_monotonic_constraint{monotonic_constraint < 0 && std::isgreater(coefficient, 0.0)};
@@ -677,44 +566,8 @@ void Term::prune_given_terms()
     }
 }
 
-void Term::cleanup_after_estimate_split_point()
-{
-    rows_to_zero_out_and_not_due_to_given_terms.not_zeroed.resize(0);
-    rows_to_zero_out_and_not_due_to_given_terms.zeroed.resize(0);
-    sorted_vectors.values_sorted.resize(0);
-    sorted_vectors.negative_gradient_sorted.resize(0);
-    sorted_vectors.sample_weight_sorted.resize(0);
-    negative_gradient_discretized.resize(0);
-}
-
-void Term::determine_if_can_be_used_as_a_given_term(const VectorXd &x)
-{
-    VectorXd values{calculate_without_interactions(x)};
-    can_be_used_as_a_given_term = false;
-    for (auto &value : values)
-    {
-        if (is_approximately_zero(value))
-        {
-            can_be_used_as_a_given_term = true;
-            break;
-        }
-    }
-}
-
-void Term::cleanup_after_fit()
-{
-    bins_start_index.clear();
-    bins_end_index.clear();
-    bins_split_points_left.clear();
-    bins_split_points_right.clear();
-    observations_in_bins.clear();
-    values_discretized.resize(0);
-    sample_weight_discretized.resize(0);
-}
-
 void Term::cleanup_when_this_term_was_added_as_a_given_term()
 {
-    cleanup_after_fit();
     coefficient_steps.resize(0);
 }
 
@@ -727,15 +580,15 @@ VectorXd Term::calculate_contribution_to_linear_predictor(const MatrixXd &X)
 
 size_t Term::get_interaction_level()
 {
-    std::vector<size_t> terms_used;
-    terms_used.reserve(1 + given_terms.size());
-    terms_used.push_back(base_term);
-    for (auto &given_term : given_terms)
+    size_t interaction_level{0};
+    for (size_t i = 0; i < given_terms.size(); ++i)
     {
-        terms_used.push_back(given_term.base_term);
+        bool predictor_is_already_counted{given_terms[i].base_term == base_term};
+        for (size_t j = 0; j < i && !predictor_is_already_counted; ++j)
+            predictor_is_already_counted = given_terms[j].base_term == given_terms[i].base_term;
+        if (!predictor_is_already_counted)
+            ++interaction_level;
     }
-    std::set<size_t> unique_predictors_used{get_unique_integers(terms_used)};
-    size_t interaction_level{unique_predictors_used.size() - 1};
 
     return interaction_level;
 }

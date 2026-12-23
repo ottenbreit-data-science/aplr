@@ -1,5 +1,7 @@
 #pragma once
 #include <string>
+#include <atomic>
+#include <exception>
 #include <limits>
 #include <future>
 #include <random>
@@ -41,6 +43,8 @@ class APLRRegressor
 {
 private:
     std::unique_ptr<ThreadPool> thread_pool;
+    std::unique_ptr<TrainingCache> training_cache;
+    std::map<TrainingCache::Key, std::vector<char>> necessary_given_terms; // Remembers results from add_necessary_given_terms_to_interaction
     MatrixXd X_train;
     VectorXd y_train;
     std::vector<size_t> validation_indexes;
@@ -48,7 +52,6 @@ private:
     MatrixXd X_validation;
     VectorXd y_validation;
     VectorXd sample_weight_validation;
-    VectorXd linear_predictor_null_model;
     std::vector<Term> terms_eligible_current;
     VectorXd predictions_current;
     VectorXd predictions_current_validation;
@@ -83,6 +86,7 @@ private:
     MatrixXd other_data_train;
     MatrixXd other_data_validation;
     bool model_has_changed_in_this_boosting_step;
+    bool intercept_was_updated_in_this_boosting_step;
     std::set<int> unique_prediction_groups;
     std::set<int> unique_groups_cycle_train;
     std::vector<VectorXi> group_cycle_train;
@@ -141,17 +145,20 @@ private:
     void initialize(const std::vector<int> &monotonic_constraints);
     bool check_if_base_term_has_only_one_unique_value(size_t base_term);
     void add_term_to_terms_eligible_current(Term &term);
+    double calculate_initial_intercept();
     void setup_groups_for_group_mse_cycle();
     VectorXi create_groups_for_group_mse_sorted_by_vector(const VectorXd &vector, const std::set<int> &unique_groups_in_vector);
-    VectorXd calculate_neg_gradient_current();
     VectorXd calculate_neg_gradient_current_wrt_mu();
-    VectorXd calculate_hessian_current();
+    VectorXd calculate_hessian_current(const VectorXd &neg_gradient_wrt_mu, const VectorXd &d_mu_d_eta);
     VectorXd calculate_neg_gradient_current_for_group_mse(GroupData &group_residuals_and_count, const VectorXi &group,
                                                           const std::set<int> &unique_groups);
     void execute_boosting_steps(Eigen::Index fold_index);
     void execute_boosting_step(size_t boosting_step, Eigen::Index fold_index);
     std::vector<size_t> find_terms_eligible_current_indexes_for_a_base_term(size_t base_term);
     void estimate_split_point_for_each_term(std::vector<Term> &terms, std::vector<size_t> &terms_indexes);
+    void begin_estimation();
+    void estimate_split_point_for_a_term(Term &term, bool estimate_coefficient_only);
+    double set_linear_predictor_updates(Term &term);
     size_t find_best_term_index(std::vector<Term> &terms, std::vector<size_t> &terms_indexes);
     void consider_interactions(const std::vector<size_t> &available_predictor_indexes, size_t boosting_step);
     void determine_interactions_to_consider(const std::vector<size_t> &available_predictor_indexes);
@@ -1356,9 +1363,15 @@ void APLRRegressor::define_training_and_validation_sets(const MatrixXd &X, const
     y_validation.resize(validation_indexes.size());
     sample_weight_validation.resize(std::min(validation_indexes.size(), static_cast<size_t>(sample_weight.size())));
     // Populating train matrices
+    for (Eigen::Index col = 0; col < X.cols(); ++col)
+    {
+        for (size_t i = 0; i < train_indexes.size(); ++i)
+            X_train(i, col) = X(train_indexes[i], col);
+        for (size_t i = 0; i < validation_indexes.size(); ++i)
+            X_validation(i, col) = X(validation_indexes[i], col);
+    }
     for (size_t i = 0; i < train_indexes.size(); ++i)
     {
-        X_train.row(i) = X.row(train_indexes[i]);
         y_train[i] = y[train_indexes[i]];
     }
     for (size_t i = 0; i < train_indexes.size(); ++i)
@@ -1387,7 +1400,6 @@ void APLRRegressor::define_training_and_validation_sets(const MatrixXd &X, const
     // Populating test matrices
     for (size_t i = 0; i < validation_indexes.size(); ++i)
     {
-        X_validation.row(i) = X.row(validation_indexes[i]);
         y_validation[i] = y[validation_indexes[i]];
     }
     for (size_t i = 0; i < validation_indexes.size(); ++i)
@@ -1437,6 +1449,8 @@ void APLRRegressor::initialize(const std::vector<int> &monotonic_constraints)
     terms.reserve(m);
 
     terms_eligible_current.reserve(m);
+    training_cache = std::make_unique<TrainingCache>(X_train, bins);
+    necessary_given_terms.clear();
     size_t X_train_cols{static_cast<size_t>(X_train.cols())};
     for (size_t i = 0; i < X_train_cols; ++i)
     {
@@ -1484,11 +1498,10 @@ void APLRRegressor::initialize(const std::vector<int> &monotonic_constraints)
         }
     }
 
-    intercept = 0.0;
-    intercept_steps = VectorXd::Constant(m, 0.0);
-    linear_predictor_current = VectorXd::Constant(y_train.size(), 0.0);
-    linear_predictor_null_model = VectorXd::Constant(y_train.size(), 0.0);
-    linear_predictor_current_validation = VectorXd::Constant(y_validation.size(), 0.0);
+    intercept = calculate_initial_intercept();
+    intercept_steps = VectorXd::Constant(m, intercept);
+    linear_predictor_current = VectorXd::Constant(y_train.size(), intercept);
+    linear_predictor_current_validation = VectorXd::Constant(y_validation.size(), intercept);
     predictions_current = transform_linear_predictor_to_predictions(linear_predictor_current, link_function, calculate_custom_transform_linear_predictor_to_predictions_function);
     predictions_current_validation = transform_linear_predictor_to_predictions(linear_predictor_current_validation, link_function, calculate_custom_transform_linear_predictor_to_predictions_function);
 
@@ -1505,8 +1518,33 @@ void APLRRegressor::initialize(const std::vector<int> &monotonic_constraints)
     ridge_penalty_weights.resize(X_train.cols());
     for (Eigen::Index i = 0; i < X_train.cols(); ++i)
     {
-        ridge_penalty_weights[i] = (X_train.col(i).array() * sample_weight_train.array() * X_train.col(i).array()).sum();
+        double mean{calculate_weighted_average(X_train.col(i), sample_weight_train)};
+        ridge_penalty_weights[i] = (sample_weight_train.array() * (X_train.col(i).array() - mean).square()).sum();
     }
+}
+
+// Boosting starts from a constant prediction that suits the loss function, so that steps are not wasted on finding the overall level
+double APLRRegressor::calculate_initial_intercept()
+{
+    if (loss_function == "custom_function")
+        return 0.0;
+
+    double constant_prediction{calculate_weighted_average(y_train, sample_weight_train)};
+    if (link_function == "identity")
+    {
+        if (loss_function == "mae")
+            constant_prediction = calculate_quantile(y_train, 0.5, sample_weight_train);
+        else if (loss_function == "quantile")
+            constant_prediction = calculate_quantile(y_train, quantile, sample_weight_train);
+        return std::isfinite(constant_prediction) ? constant_prediction : 0.0;
+    }
+
+    double output{0.0};
+    if (link_function == "log")
+        output = std::log(constant_prediction);
+    else if (link_function == "logit")
+        output = std::log(constant_prediction / (1.0 - constant_prediction));
+    return std::isfinite(output) ? output : 0.0;
 }
 
 bool APLRRegressor::check_if_base_term_has_only_one_unique_value(size_t base_term)
@@ -1597,7 +1635,7 @@ VectorXd APLRRegressor::calculate_neg_gradient_current_wrt_mu()
     else if (loss_function == "gamma")
         output = (y_train.array() - predictions_current.array()) / predictions_current.array() / predictions_current.array();
     else if (loss_function == "tweedie")
-        output = (y_train.array() - predictions_current.array()).array() * predictions_current.array().pow(-dispersion_parameter);
+        output = (y_train.array() - predictions_current.array()).array() * calculate_power_of_positive_values(predictions_current.array(), -dispersion_parameter);
     else if (loss_function == "group_mse")
     {
         GroupData group_residuals_and_count{calculate_group_errors_and_count(y_train, predictions_current, group_train, unique_groups_train,
@@ -1672,16 +1710,7 @@ VectorXd APLRRegressor::calculate_neg_gradient_current_wrt_mu()
     return output;
 }
 
-VectorXd APLRRegressor::calculate_neg_gradient_current()
-{
-    VectorXd output = calculate_neg_gradient_current_wrt_mu();
-    if (link_function != "identity")
-        output = output.array() * differentiate_predictions_wrt_linear_predictor().array();
-
-    return output;
-}
-
-VectorXd APLRRegressor::calculate_hessian_current()
+VectorXd APLRRegressor::calculate_hessian_current(const VectorXd &neg_gradient_wrt_mu, const VectorXd &d_mu_d_eta)
 {
     VectorXd output;
     if (loss_function == "custom_function")
@@ -1716,7 +1745,8 @@ VectorXd APLRRegressor::calculate_hessian_current()
         {
             double d = dispersion_parameter;
             ArrayXd mu = predictions_current.array();
-            output = (1.0 - d) * mu.pow(-d) + d * y_train.array() * mu.pow(-d - 1.0);
+            const ArrayXd power{calculate_power_of_positive_values(mu, -d)};
+            output = power * ((1.0 - d) + d * y_train.array() / mu);
         }
         else if (loss_function == "negative_binomial")
         {
@@ -1761,10 +1791,8 @@ VectorXd APLRRegressor::calculate_hessian_current()
     // Apply the chain rule to convert the Hessian wrt mu into the Hessian wrt the linear predictor.
     if (link_function != "identity")
     {
-        ArrayXd d_mu_d_eta = differentiate_predictions_wrt_linear_predictor().array();
         ArrayXd d2_mu_d_eta2 = differentiate2_predictions_wrt_linear_predictor().array();
-        VectorXd neg_gradient_wrt_mu = calculate_neg_gradient_current_wrt_mu();
-        output = output.array() * d_mu_d_eta * d_mu_d_eta - neg_gradient_wrt_mu.array() * d2_mu_d_eta2;
+        output = output.array() * d_mu_d_eta.array().square() - neg_gradient_wrt_mu.array() * d2_mu_d_eta2;
     }
 
     output = output.array().isFinite().select((output.array() > 0.0).select(output, 1e-4), 1.0);
@@ -1869,7 +1897,10 @@ void APLRRegressor::execute_boosting_step(size_t boosting_step, Eigen::Index fol
     if (!round_robin_update_of_existing_terms)
     {
         model_has_changed_in_this_boosting_step = false;
-        update_intercept(boosting_step);
+        intercept_was_updated_in_this_boosting_step = false;
+        bool is_first_boosting_step{boosting_step == 0};
+        if (is_first_boosting_step)
+            update_intercept(boosting_step);
         bool prioritize_predictors{!abort_boosting && prioritized_predictors_indexes.size() > 0};
         if (prioritize_predictors)
         {
@@ -1899,6 +1930,8 @@ void APLRRegressor::execute_boosting_step(size_t boosting_step, Eigen::Index fol
             select_the_best_term_and_update_errors(boosting_step);
             prepare_for_round_robin_coefficient_updates_if_max_terms_has_been_reached();
         }
+        if (!abort_boosting && !intercept_was_updated_in_this_boosting_step)
+            update_intercept(boosting_step);
         update_coefficient_steps(boosting_step);
         if (!model_has_changed_in_this_boosting_step)
         {
@@ -1942,7 +1975,18 @@ void APLRRegressor::update_intercept(size_t boosting_step)
     {
         intercept += intercept_update;
         intercept_steps[boosting_step] = intercept;
+        intercept_was_updated_in_this_boosting_step = true;
     }
+}
+
+// The intercept is updated together with the term in order to counteract that the values of the term do not average to zero.
+// Returns the change in the intercept.
+double APLRRegressor::set_linear_predictor_updates(Term &term)
+{
+    double intercept_update{v * training_cache->get_mean_gradient() - term.coefficient * term.mean_of_values};
+    linear_predictor_update = term.calculate_contribution_to_linear_predictor(X_train).array() + intercept_update;
+    linear_predictor_update_validation = term.calculate_contribution_to_linear_predictor(X_validation).array() + intercept_update;
+    return intercept_update;
 }
 
 void APLRRegressor::prepare_for_round_robin_coefficient_updates_if_max_terms_has_been_reached()
@@ -1970,14 +2014,22 @@ void APLRRegressor::update_linear_predictor_and_predictions()
 
 void APLRRegressor::update_gradient_and_errors()
 {
-    neg_gradient_current = calculate_neg_gradient_current();
+    const VectorXd neg_gradient_wrt_mu{calculate_neg_gradient_current_wrt_mu()};
+    VectorXd d_mu_d_eta;
+    if (link_function == "identity")
+        neg_gradient_current = neg_gradient_wrt_mu;
+    else
+    {
+        d_mu_d_eta = differentiate_predictions_wrt_linear_predictor();
+        neg_gradient_current = neg_gradient_wrt_mu.array() * d_mu_d_eta.array();
+    }
     if (skip_hessian)
     {
         neg_gradient_current_over_hessian = neg_gradient_current;
     }
     else
     {
-        hessian_current = calculate_hessian_current();
+        hessian_current = calculate_hessian_current(neg_gradient_wrt_mu, d_mu_d_eta);
         neg_gradient_current_over_hessian = (neg_gradient_current.array() / hessian_current.array()).matrix();
         sample_weight_train_for_fitting = sample_weight_train.array() * hessian_current.array();
         double fitting_weight_sum = sample_weight_train_for_fitting.sum();
@@ -1986,7 +2038,6 @@ void APLRRegressor::update_gradient_and_errors()
             sample_weight_train_for_fitting *= (sample_weight_train.sum() / fitting_weight_sum);
         }
     }
-    neg_gradient_nullmodel_errors_sum = calculate_sum_error(calculate_errors(neg_gradient_current_over_hessian, linear_predictor_null_model, sample_weight_train_for_fitting, MSE_LOSS_FUNCTION));
 }
 
 std::vector<size_t> APLRRegressor::find_terms_eligible_current_indexes_for_a_base_term(size_t base_term)
@@ -2005,45 +2056,72 @@ std::vector<size_t> APLRRegressor::find_terms_eligible_current_indexes_for_a_bas
 
 void APLRRegressor::estimate_split_point_for_each_term(std::vector<Term> &terms, std::vector<size_t> &terms_indexes)
 {
-    bool multithreading{cores_to_use > 1 && terms_indexes.size() > 1};
+    begin_estimation();
 
+    std::atomic<size_t> next_index{0};
+    auto estimate_remaining_terms = [&]
+    {
+        for (size_t i = next_index++; i < terms_indexes.size(); i = next_index++)
+        {
+            estimate_split_point_for_a_term(terms[terms_indexes[i]], false);
+        }
+    };
+
+    // The calling thread also does work, hence one less task for the thread pool
+    std::vector<std::future<void>> results;
+    bool multithreading{cores_to_use > 1 && terms_indexes.size() > 1};
     if (multithreading)
     {
-        std::vector<std::future<void>> results;
-        for (size_t i = 0; i < terms_indexes.size(); ++i)
-        {
-            Term *term_ptr = &terms[terms_indexes[i]];
-            results.emplace_back(
-                thread_pool->enqueue([term_ptr, this]
-                                     { term_ptr->estimate_split_point(
-                                           this->X_train, this->neg_gradient_current_over_hessian, this->sample_weight_train_for_fitting, this->bins,
-                                           this->predictor_learning_rates[term_ptr->base_term],
-                                           static_cast<size_t>(this->predictor_min_observations_in_split[term_ptr->base_term]),
-                                           this->linear_effects_only_in_this_boosting_step,
-                                           this->predictor_penalties_for_non_linearity[term_ptr->base_term],
-                                           this->predictor_penalties_for_interactions[term_ptr->base_term],
-                                           this->ridge_penalty,
-                                           this->ridge_penalty_weights[term_ptr->base_term]); }));
-        }
-        for (auto &&result : results)
+        size_t tasks{std::min(cores_to_use, terms_indexes.size()) - 1};
+        results.reserve(tasks);
+        for (size_t i = 0; i < tasks; ++i)
+            results.emplace_back(thread_pool->enqueue(estimate_remaining_terms));
+    }
+
+    // All tasks must finish before leaving this function, also when an exception is thrown, because they refer to local variables
+    std::exception_ptr exception;
+    try
+    {
+        estimate_remaining_terms();
+    }
+    catch (...)
+    {
+        exception = std::current_exception();
+    }
+    for (auto &result : results)
+    {
+        try
         {
             result.get();
         }
-    }
-    else
-    {
-        for (size_t i = 0; i < terms_indexes.size(); ++i)
+        catch (...)
         {
-            terms[terms_indexes[i]].estimate_split_point(X_train, neg_gradient_current_over_hessian, sample_weight_train_for_fitting, bins,
-                                                         predictor_learning_rates[terms[terms_indexes[i]].base_term],
-                                                         static_cast<size_t>(predictor_min_observations_in_split[terms[terms_indexes[i]].base_term]),
-                                                         linear_effects_only_in_this_boosting_step,
-                                                         predictor_penalties_for_non_linearity[terms[terms_indexes[i]].base_term],
-                                                         predictor_penalties_for_interactions[terms[terms_indexes[i]].base_term],
-                                                         ridge_penalty,
-                                                         ridge_penalty_weights[terms[terms_indexes[i]].base_term]);
+            exception = std::current_exception();
         }
     }
+    if (exception)
+        std::rethrow_exception(exception);
+}
+
+void APLRRegressor::begin_estimation()
+{
+    bool sample_weight_has_changed{!skip_hessian};
+    training_cache->begin_estimation(neg_gradient_current_over_hessian, sample_weight_train_for_fitting, sample_weight_has_changed);
+    neg_gradient_nullmodel_errors_sum = set_error_to_infinity_if_invalid(training_cache->get_null_error());
+}
+
+void APLRRegressor::estimate_split_point_for_a_term(Term &term, bool estimate_coefficient_only)
+{
+    term.estimate_split_point(X_train, neg_gradient_current_over_hessian, sample_weight_train_for_fitting, bins,
+                              predictor_learning_rates[term.base_term],
+                              static_cast<size_t>(predictor_min_observations_in_split[term.base_term]),
+                              linear_effects_only_in_this_boosting_step,
+                              predictor_penalties_for_non_linearity[term.base_term],
+                              predictor_penalties_for_interactions[term.base_term],
+                              ridge_penalty,
+                              ridge_penalty_weights[term.base_term],
+                              estimate_coefficient_only,
+                              training_cache.get());
 }
 
 size_t APLRRegressor::find_best_term_index(std::vector<Term> &terms, std::vector<size_t> &terms_indexes)
@@ -2083,13 +2161,24 @@ void APLRRegressor::consider_interactions(const std::vector<size_t> &available_p
 void APLRRegressor::determine_interactions_to_consider(const std::vector<size_t> &available_predictor_indexes)
 {
     interactions_to_consider = std::vector<Term>();
-    interactions_to_consider.reserve(static_cast<size_t>(X_train.cols()) * terms.size());
     bool monotonic_constraints_provided{monotonic_constraints.size() > 0};
     bool interaction_constraints_provided{interaction_constraints.size() > 0};
 
     VectorXi indexes_for_terms_to_consider_as_interaction_partners{find_indexes_for_terms_to_consider_as_interaction_partners()};
+    interactions_to_consider.reserve(available_predictor_indexes.size() * static_cast<size_t>(indexes_for_terms_to_consider_as_interaction_partners.size()));
     for (auto &model_term_index : indexes_for_terms_to_consider_as_interaction_partners)
     {
+        Term model_term_without_given_terms{terms[model_term_index]};
+        model_term_without_given_terms.given_terms.clear();
+        model_term_without_given_terms.cleanup_when_this_term_was_added_as_a_given_term();
+        Term model_term_with_added_given_term{terms[model_term_index]};
+        bool model_term_without_given_terms_can_be_a_given_term{
+            model_term_without_given_terms.get_monotonic_constraint() == 0 || monotonic_constraints_ignore_interactions == true};
+        if (model_term_without_given_terms_can_be_a_given_term)
+            model_term_with_added_given_term.given_terms.push_back(model_term_without_given_terms);
+        Term term_with_necessary_given_terms;
+        add_necessary_given_terms_to_interaction(term_with_necessary_given_terms, model_term_with_added_given_term);
+
         for (auto &new_term_index : available_predictor_indexes)
         {
             bool term_is_eligible{terms_eligible_current[new_term_index].ineligible_boosting_steps == 0};
@@ -2098,16 +2187,8 @@ void APLRRegressor::determine_interactions_to_consider(const std::vector<size_t>
                 Term interaction{Term(new_term_index)};
                 if (monotonic_constraints_provided)
                     interaction.set_monotonic_constraint(monotonic_constraints[new_term_index]);
-                Term model_term_without_given_terms{terms[model_term_index]};
-                model_term_without_given_terms.given_terms.clear();
-                model_term_without_given_terms.cleanup_when_this_term_was_added_as_a_given_term();
-                Term model_term_with_added_given_term{terms[model_term_index]};
-                bool model_term_without_given_terms_can_be_a_given_term{
-                    model_term_without_given_terms.get_monotonic_constraint() == 0 || monotonic_constraints_ignore_interactions == true};
-                if (model_term_without_given_terms_can_be_a_given_term)
-                    model_term_with_added_given_term.given_terms.push_back(model_term_without_given_terms);
-                add_necessary_given_terms_to_interaction(interaction, model_term_with_added_given_term);
-                bool interaction_only_uses_one_base_term{interaction.term_uses_just_these_predictors({interaction.base_term})};
+                interaction.given_terms = term_with_necessary_given_terms.given_terms;
+                bool interaction_only_uses_one_base_term{interaction.get_interaction_level() == 0};
                 if (interaction_only_uses_one_base_term)
                     continue;
                 if (interaction_constraints_provided)
@@ -2201,46 +2282,50 @@ size_t APLRRegressor::find_out_how_many_terms_to_consider_as_interaction_partner
     return terms_to_consider;
 }
 
+// A given term is necessary if it provides at least one zero that none of the other given terms provide
 void APLRRegressor::add_necessary_given_terms_to_interaction(Term &interaction, Term &existing_model_term)
 {
-    bool model_term_has_multiple_given_terms{existing_model_term.given_terms.size() > 1};
-    if (model_term_has_multiple_given_terms)
+    std::vector<Term> &candidates{existing_model_term.given_terms};
+    if (candidates.size() <= 1)
     {
-        MatrixXi value_indicator_for_each_given_term(X_train.rows(), existing_model_term.given_terms.size());
-        for (size_t col = 0; col < existing_model_term.given_terms.size(); ++col)
+        interaction.given_terms.insert(interaction.given_terms.end(), candidates.begin(), candidates.end());
+        return;
+    }
+
+    TrainingCache::Key key;
+    for (auto &given_term : candidates)
+        given_term.add_to_cache_key(key);
+    std::vector<char> &is_necessary{necessary_given_terms[key]};
+    bool not_calculated_before{is_necessary.empty()};
+    if (not_calculated_before)
+    {
+        const size_t rows{static_cast<size_t>(X_train.rows())};
+        std::vector<std::vector<char>> is_non_zero(candidates.size(), std::vector<char>(rows, 1));
+        std::vector<int> number_of_zeros(rows, 0);
+        for (size_t i = 0; i < candidates.size(); ++i)
         {
-            value_indicator_for_each_given_term.col(col) = calculate_indicator(existing_model_term.given_terms[col].calculate(X_train));
+            candidates[i].mark_rows_where_this_term_is_zero(X_train, is_non_zero[i]);
+            for (size_t row = 0; row < rows; ++row)
+                number_of_zeros[row] += !is_non_zero[i][row];
         }
-        for (size_t col = 0; col < existing_model_term.given_terms.size(); ++col)
+        is_necessary.assign(candidates.size(), 0);
+        for (size_t i = 0; i < candidates.size(); ++i)
         {
-            VectorXi combined_value_indicator_for_the_other_given_terms{VectorXi::Constant(X_train.rows(), 1)};
-            for (size_t col2 = 0; col2 < existing_model_term.given_terms.size(); ++col2)
+            for (size_t row = 0; row < rows; ++row)
             {
-                bool is_other_given_term{col2 != col};
-                if (is_other_given_term)
+                bool zero_is_unique{number_of_zeros[row] == 1 && !is_non_zero[i][row]};
+                if (zero_is_unique)
                 {
-                    combined_value_indicator_for_the_other_given_terms = combined_value_indicator_for_the_other_given_terms.array() * value_indicator_for_each_given_term.col(col2).array();
+                    is_necessary[i] = 1;
+                    break;
                 }
             }
-
-            bool given_term_provides_an_unique_zero{false};
-            for (Eigen::Index row = 0; row < X_train.rows(); ++row)
-            {
-                given_term_provides_an_unique_zero = combined_value_indicator_for_the_other_given_terms[row] > 0 && value_indicator_for_each_given_term.col(col)[row] == 0;
-                if (given_term_provides_an_unique_zero)
-                    break;
-            }
-
-            if (given_term_provides_an_unique_zero)
-                interaction.given_terms.push_back(existing_model_term.given_terms[col]);
         }
     }
-    else
+    for (size_t i = 0; i < candidates.size(); ++i)
     {
-        for (auto &given_term : existing_model_term.given_terms)
-        {
-            interaction.given_terms.push_back(given_term);
-        }
+        if (is_necessary[i])
+            interaction.given_terms.push_back(candidates[i]);
     }
 }
 
@@ -2292,8 +2377,7 @@ void APLRRegressor::select_the_best_term_and_update_errors(size_t boosting_step)
 
     if (model_has_changed_in_this_boosting_step == false)
         model_has_changed_in_this_boosting_step = !is_approximately_equal(terms_eligible_current[best_term_index].coefficient, 0.0);
-    linear_predictor_update = terms_eligible_current[best_term_index].calculate_contribution_to_linear_predictor(X_train);
-    linear_predictor_update_validation = terms_eligible_current[best_term_index].calculate_contribution_to_linear_predictor(X_validation);
+    double intercept_update{set_linear_predictor_updates(terms_eligible_current[best_term_index])};
     update_linear_predictor_and_predictions();
     update_gradient_and_errors();
     double backup_of_validation_error{validation_error_steps.col(0)[boosting_step]};
@@ -2301,7 +2385,12 @@ void APLRRegressor::select_the_best_term_and_update_errors(size_t boosting_step)
     if (abort_boosting)
         validation_error_steps.col(0)[boosting_step] = backup_of_validation_error;
     else
+    {
+        intercept += intercept_update;
+        intercept_steps[boosting_step] = intercept;
+        intercept_was_updated_in_this_boosting_step = true;
         update_terms(boosting_step);
+    }
 }
 
 void APLRRegressor::remove_ineligibility()
@@ -2517,20 +2606,11 @@ void APLRRegressor::update_term_eligibility()
 
 void APLRRegressor::update_a_term_coefficient_round_robin(size_t boosting_step)
 {
-    update_intercept(boosting_step);
-    terms_eligible_current[term_to_update_in_this_boosting_step].estimate_split_point(X_train, neg_gradient_current_over_hessian, sample_weight_train_for_fitting,
-                                                                                      bins,
-                                                                                      predictor_learning_rates[terms_eligible_current[term_to_update_in_this_boosting_step].base_term],
-                                                                                      static_cast<size_t>(predictor_min_observations_in_split[terms_eligible_current[term_to_update_in_this_boosting_step].base_term]),
-                                                                                      linear_effects_only_in_this_boosting_step,
-                                                                                      predictor_penalties_for_non_linearity[terms_eligible_current[term_to_update_in_this_boosting_step].base_term],
-                                                                                      predictor_penalties_for_interactions[terms_eligible_current[term_to_update_in_this_boosting_step].base_term],
-                                                                                      ridge_penalty,
-                                                                                      ridge_penalty_weights[terms_eligible_current[term_to_update_in_this_boosting_step].base_term],
-                                                                                      true);
+    begin_estimation();
+    estimate_split_point_for_a_term(terms_eligible_current[term_to_update_in_this_boosting_step], true);
     terms[term_to_update_in_this_boosting_step].coefficient += terms_eligible_current[term_to_update_in_this_boosting_step].coefficient;
-    linear_predictor_update = terms_eligible_current[term_to_update_in_this_boosting_step].calculate_contribution_to_linear_predictor(X_train);
-    linear_predictor_update_validation = terms_eligible_current[term_to_update_in_this_boosting_step].calculate_contribution_to_linear_predictor(X_validation);
+    intercept += set_linear_predictor_updates(terms_eligible_current[term_to_update_in_this_boosting_step]);
+    intercept_steps[boosting_step] = intercept;
     update_linear_predictor_and_predictions();
     update_gradient_and_errors();
     calculate_and_validate_validation_error(boosting_step);
@@ -2983,7 +3063,6 @@ void APLRRegressor::cleanup_after_fit()
     X_validation.resize(0, 0);
     y_validation.resize(0);
     sample_weight_validation.resize(0);
-    linear_predictor_null_model.resize(0);
     terms_eligible_current.clear();
     predictions_current.resize(0);
     predictions_current_validation.resize(0);
@@ -2992,13 +3071,11 @@ void APLRRegressor::cleanup_after_fit()
     linear_predictor_update_validation.resize(0);
     distributed_terms.clear();
     interactions_to_consider.clear();
+    training_cache.reset();
+    necessary_given_terms.clear();
     sorted_indexes_of_errors_for_interactions_to_consider.resize(0);
     linear_predictor_current.resize(0);
     linear_predictor_current_validation.resize(0);
-    for (size_t i = 0; i < terms.size(); ++i)
-    {
-        terms[i].cleanup_after_fit();
-    }
     monotonic_constraints.clear();
     group_train.resize(0);
     group_validation.resize(0);
