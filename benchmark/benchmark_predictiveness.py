@@ -4,6 +4,10 @@ Each dataset is repeatedly split into training and test data. Errors on the test
 1 - R^2 for regression, log loss for classification, and deviance divided by the deviance of a constant
 prediction for the Poisson and Tweedie tasks, which use the log link. Lower is better for all of them.
 
+A quarter of each dataset is used for testing. Claims are rare in the insurance datasets, so their training data
+is a random sample where half of the rows have claims. Sample weights are adjusted so that rows with and without
+claims keep their original total weights. Test data is neither sampled nor reweighted.
+
 Interpretability is measured by the number of terms, main effects and interactions in the model (the latter
 two are what a user has to inspect, one shape each) and by the interactions' share of the importance of all
 terms. Lower is better for all of them. For classification they are averages over the logit models.
@@ -13,6 +17,9 @@ Usage (requires scikit-learn; most datasets are downloaded on first use):
     python benchmark/benchmark_predictiveness.py --output before.json
     # ...change the code and rebuild aplr...
     python benchmark/benchmark_predictiveness.py --output after.json --compare before.json
+
+Use for example --max-train-rows 2000 for quick checks. Results for single datasets are then less reliable, so
+confirm small differences with the default. Only compare results that were created with the same settings.
 
 Datasets are fitted in parallel with one thread each, so the reported CPU seconds are only indicative.
 Use benchmark_training.py for measuring training speed.
@@ -45,7 +52,20 @@ from datasets import (
     select_datasets,
 )
 
-RARE_EVENT_ROW_FACTOR = 10
+
+def sample_balanced_rows(y, sample_weight, max_rows, seed):
+    """Randomly selects equally many rows with and without claims. Returns row indexes and adjusted sample weights,
+    which have the same total as the original ones both for rows with claims and for rows without claims."""
+    generator = np.random.default_rng(seed)
+    groups = [np.flatnonzero(y > 0), np.flatnonzero(y == 0)]
+    rows_per_group = min(max_rows // 2, *(len(group) for group in groups))
+    adjusted_weight = np.zeros(len(y))
+    for group in groups:
+        rows = generator.choice(group, rows_per_group, replace=False)
+        factor = sample_weight[group].sum() / sample_weight[rows].sum()
+        adjusted_weight[rows] = sample_weight[rows] * factor
+    selected = np.flatnonzero(adjusted_weight > 0)
+    return selected, adjusted_weight[selected]
 
 
 def measure_interpretability(model):
@@ -64,25 +84,30 @@ def measure_interpretability(model):
     }
 
 
-def evaluate(name, seed, parameters, max_train_rows, max_test_rows, data_home):
+def evaluate(name, seed, parameters, max_train_rows, data_home):
     X, y, sample_weight = load_dataset(name, data_home)
     is_weighted = sample_weight is not None
     if not is_weighted:
         sample_weight = np.ones(len(X))
     is_classification = get_task(name) == CLASSIFICATION
-    if is_rare_event_dataset(name):
-        max_train_rows *= RARE_EVENT_ROW_FACTOR
-        max_test_rows *= RARE_EVENT_ROW_FACTOR
-    test_rows = min(len(X) // 4, max_test_rows)
+    test_rows = len(X) // 4
+    train_rows = len(X) - test_rows
+    if not is_rare_event_dataset(name):
+        train_rows = min(train_rows, max_train_rows)
     X_train, X_test, y_train, y_test, weight_train, weight_test = train_test_split(
         X,
         y,
         sample_weight,
         test_size=test_rows,
-        train_size=min(len(X) - test_rows, max_train_rows),
+        train_size=train_rows,
         random_state=seed,
         stratify=y if is_classification else None,
     )
+    if is_rare_event_dataset(name):
+        rows, weight_train = sample_balanced_rows(
+            y_train, weight_train, max_train_rows, seed
+        )
+        X_train, y_train = X_train.iloc[rows], y_train[rows]
     model = (APLRClassifier if is_classification else APLRRegressor)(
         **{"n_jobs": 1, **get_fit_parameters(name), **parameters}
     )
@@ -174,8 +199,7 @@ def main():
         default=[DEVELOPMENT, HOLDOUT],
     )
     parser.add_argument("--splits", type=int, default=3)
-    parser.add_argument("--max-train-rows", type=int, default=5000)
-    parser.add_argument("--max-test-rows", type=int, default=10000)
+    parser.add_argument("--max-train-rows", type=int, default=20000)
     parser.add_argument(
         "--parameters", type=json.loads, default={}, help="hyperparameters as JSON"
     )
@@ -196,7 +220,6 @@ def main():
                 seed,
                 args.parameters,
                 args.max_train_rows,
-                args.max_test_rows,
                 args.data_home,
             ): (name, str(seed))
             for seed in range(args.splits)
