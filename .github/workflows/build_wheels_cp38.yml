@@ -10,7 +10,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-15-intel, macos-15]
+        # macos-15 (ARM) is left out because cibuildwheel cannot test Python 3.8
+        # wheels for it
+        os: [ubuntu-latest, windows-latest, macos-15-intel]
     steps:
       - uses: actions/checkout@v5
       - name: Build wheels
