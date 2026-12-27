@@ -20,13 +20,18 @@ jobs:
         env:
           CIBW_SKIP: "*musllinux*"
           CIBW_ENVIRONMENT_MACOS: MACOSX_DEPLOYMENT_TARGET=11.0
-          CIBW_TEST_SKIP: "*-win*"
+          # There are no compatible pandas wheels for these
+          CIBW_TEST_SKIP: "cp31?-win32 cp31??-win32 cp39-win_arm64 cp310-win_arm64"
+          CIBW_TEST_ENVIRONMENT_WINDOWS: PIP_PREFER_BINARY=1
           CIBW_TEST_REQUIRES: pytest
           # Try to install sklearn when the target supports it; otherwise skip the
           # sklearn compatibility module cleanly at runtime.
           CIBW_BEFORE_TEST: python -m pip install scikit-learn || true
+          CIBW_BEFORE_TEST_WINDOWS: python -m pip install --only-binary=scikit-learn,scipy scikit-learn || exit 0
           CIBW_TEST_SOURCES: "tests"
           CIBW_TEST_COMMAND: c++ -std=c++17 -O2 -pthread {project}/cpp/tests.cpp -o /tmp/aplr_cpp_tests && /tmp/aplr_cpp_tests && pytest {project}/tests/tests.py {project}/tests/test_sklearn_compatibility.py -q
+          # Commands on Windows are run by cmd, and /tmp does not exist there
+          CIBW_TEST_COMMAND_WINDOWS: c++ -std=c++17 -O2 -static {project}/cpp/tests.cpp -o aplr_cpp_tests.exe && .\aplr_cpp_tests.exe && pytest {project}/tests/tests.py {project}/tests/test_sklearn_compatibility.py -q
       - uses: actions/upload-artifact@v4
         with:
           name: cibw-wheels-${{ matrix.os }}-${{ strategy.job-index }}

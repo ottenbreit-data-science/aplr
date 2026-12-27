@@ -437,7 +437,7 @@ M load_csv_into_eigen_matrix(const std::string &path)
     indata.open(path);
     std::string line;
     std::vector<double> values;
-    uint rows = 0;
+    size_t rows = 0;
     while (std::getline(indata, line))
     {
         std::stringstream lineStream(line);

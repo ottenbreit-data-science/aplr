@@ -14,6 +14,8 @@ if "darwin" in sys.platform:
 elif "win" in sys.platform:
     extra_compile_args.append("/O2")
     extra_compile_args.append("/std:c++17")
+    # Without this, Python crashes if another package, such as pandas, has already loaded an older msvcp140.dll
+    extra_compile_args.append("/D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR")
 elif "win" not in sys.platform:
     extra_compile_args.append("-O2")
     extra_compile_args.append("-std=c++17")

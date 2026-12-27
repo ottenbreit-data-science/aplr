@@ -2068,7 +2068,7 @@ class TestArgumentsAndEdgeCases(unittest.TestCase):
         y = np.exp(self.y)
         weights = self.rng.integers(1, 4, 400)
         cv_observations = np.where(np.arange(400) % 2, -1, 1)[:, None]
-        rows = np.repeat(np.arange(400), weights)
+        rows = np.repeat(np.arange(400), weights.astype(np.intp))
         options = {
             "validation_tuning_metric": "negative_gini",
             "min_observations_in_split": 1,

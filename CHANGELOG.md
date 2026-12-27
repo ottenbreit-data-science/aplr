@@ -25,6 +25,7 @@ All notable changes to this project will be documented in this file.
   - `group_mse_by_prediction_bins` equal to zero when `validation_tuning_metric` is `group_mse_by_prediction`.
   - Sorting of values that contain NaN.
   - Failure to start the threads for `n_jobs`. Training then continues with one thread.
+  - Importing or training on Windows when another package had already loaded an older version of the Microsoft C++ runtime. This affected the wheels for Python 3.8 with pandas 2.0.3.
 - **Failed Training:** When training fails, for example because of an error in a custom function, the model is now left untrained and its training data is freed. Previously, the model could be left partly trained, and `predict` did not raise an error.
 - **Predictions After Linear or Main Effects First:** When `num_first_steps_with_linear_effects_only` or `boosting_steps_before_interactions_are_allowed` is used, the model goes back to its best boosting step before continuing with non-linear effects or interactions. The predictions used in the following boosting steps are now also taken from the best boosting step. Previously, they came from the last one, so the following steps and their validation errors did not match the model. Models trained with these hyperparameters can change. Neither is used by default.
 - **Eligibility of Terms:** Terms that are ineligible because of `ineligible_boosting_steps_added` no longer become eligible too early when the number of eligible and ineligible terms exceeds `m`. This could change models trained with a low `m`.
