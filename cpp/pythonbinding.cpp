@@ -27,22 +27,23 @@ PYBIND11_MODULE(aplr_cpp, m)
     // CppDataFrame bindings
     py::class_<CppDataFrame, std::unique_ptr<CppDataFrame>>(m, "CppDataFrame", py::module_local())
         .def(py::init<>())
-        .def("add_numeric_column", [](CppDataFrame &self, const std::string &name, const Eigen::VectorXd &col)
+        .def("add_numeric_column", [](CppDataFrame &self, const std::string &name, const Eigen::Ref<const Eigen::VectorXd, 0, Eigen::InnerStride<>> &col)
              {
-            std::vector<double> std_col(col.data(), col.data() + col.size());
+            std::vector<double> std_col(col.begin(), col.end());
             self.add_column(name, std::move(std_col)); }, py::arg("name"), py::arg("data"))
         .def("add_categorical_column", py::overload_cast<const std::string &, std::vector<std::string> &&>(&CppDataFrame::add_column), py::arg("name"), py::arg("data"))
         .def("get_numeric_column", &CppDataFrame::get_numeric_column, py::arg("name"))
         .def("get_column_names_in_order", &CppDataFrame::get_column_names_in_order)
         .def("get_num_rows", &CppDataFrame::get_num_rows)
+        .def("allow_release_of_data", &CppDataFrame::allow_release_of_data)
         .def("empty", &CppDataFrame::empty)
         .def_static("from_matrix", &CppDataFrame::from_matrix, py::arg("matrix"), py::arg("column_names") = std::vector<std::string>());
 
     // MedianImputer bindings
     py::class_<MedianImputer<double>>(m, "MedianImputer", py::module_local())
         .def(py::init<>())
-        .def("fit", &MedianImputer<double>::fit, py::arg("data"), py::arg("sample_weight"))
-        .def("transform", &MedianImputer<double>::transform, py::arg("data"))
+        .def("fit", py::overload_cast<const std::vector<double> &, const std::vector<double> &>(&MedianImputer<double>::fit), py::arg("data"), py::arg("sample_weight"))
+        .def("transform", py::overload_cast<const std::vector<double> &>(&MedianImputer<double>::transform, py::const_), py::arg("data"))
         .def_readwrite("median_", &MedianImputer<double>::median_)
         .def_readwrite("had_nans_in_fit_", &MedianImputer<double>::had_nans_in_fit_)
         .def(py::pickle(
@@ -64,7 +65,7 @@ PYBIND11_MODULE(aplr_cpp, m)
     py::class_<OneHotEncoder>(m, "OneHotEncoder", py::module_local())
         .def(py::init<>())
         .def("fit", &OneHotEncoder::fit, py::arg("data"))
-        .def("transform", &OneHotEncoder::transform, py::arg("data"))
+        .def("transform", py::overload_cast<const std::vector<std::string> &>(&OneHotEncoder::transform, py::const_), py::arg("data"))
         .def("get_categories", &OneHotEncoder::get_categories)
         .def_readwrite("categories_", &OneHotEncoder::categories_)
         .def_readwrite("category_map_", &OneHotEncoder::category_map_)
@@ -131,7 +132,7 @@ PYBIND11_MODULE(aplr_cpp, m)
                       int &, bool &, int &, int &, int &, int &, double &, double &, int &, double &, bool &, bool &, bool &, double &,
                       std::function<VectorXd(const VectorXd &y, const VectorXd &predictions, const VectorXi &group, const MatrixXd &other_data)> &,
                       std::function<VectorXd(const VectorXd &linear_predictor)> &, double &>(),
-             py::arg("m") = 3000, py::arg("v") = 0.5, py::arg("random_state") = 0, py::arg("loss_function") = "mse", py::arg("link_function") = "identity",
+             py::arg("m") = 10000, py::arg("v") = 0.5, py::arg("random_state") = 0, py::arg("loss_function") = "mse", py::arg("link_function") = "identity",
              py::arg("n_jobs") = 0, py::arg("cv_folds") = 5,
              py::arg("bins") = 300, py::arg("verbosity") = 0,
              py::arg("max_interaction_level") = 1, py::arg("max_interactions") = 100000, py::arg("min_observations_in_split") = 0.3,
@@ -172,19 +173,19 @@ PYBIND11_MODULE(aplr_cpp, m)
              py::arg("predictor_min_observations_in_split") = std::vector<double>())
         .def("predict", py::overload_cast<const Eigen::MatrixXd &, bool>(&APLRRegressor::predict), py::arg("X"), py::arg("cap_predictions_to_minmax_in_training") = true)
         .def("set_term_names", &APLRRegressor::set_term_names, py::arg("X_names"))
-        .def("calculate_feature_importance", py::overload_cast<const Eigen::MatrixXd &, const Eigen::VectorXd &>(&APLRRegressor::calculate_feature_importance), py::arg("X"), py::arg("sample_weight") = VectorXd(0))
-        .def("calculate_term_importance", py::overload_cast<const Eigen::MatrixXd &, const Eigen::VectorXd &>(&APLRRegressor::calculate_term_importance), py::arg("X"), py::arg("sample_weight") = VectorXd(0))
-        .def("calculate_local_feature_contribution", py::overload_cast<const Eigen::MatrixXd &>(&APLRRegressor::calculate_local_feature_contribution), py::arg("X"))
-        .def("calculate_local_term_contribution", py::overload_cast<const Eigen::MatrixXd &>(&APLRRegressor::calculate_local_term_contribution), py::arg("X"))
-        .def("calculate_local_contribution_from_selected_terms", py::overload_cast<const Eigen::MatrixXd &, const std::vector<size_t> &>(&APLRRegressor::calculate_local_contribution_from_selected_terms), py::arg("X"), py::arg("predictor_indexes"))
-        .def("calculate_terms", py::overload_cast<const Eigen::MatrixXd &>(&APLRRegressor::calculate_terms), py::arg("X"))
+        .def("calculate_feature_importance", py::overload_cast<const Eigen::MatrixXd &, const Eigen::VectorXd &, bool>(&APLRRegressor::calculate_feature_importance), py::arg("X"), py::arg("sample_weight") = VectorXd(0), py::arg("cap_predictions_to_minmax_in_training") = true)
+        .def("calculate_term_importance", py::overload_cast<const Eigen::MatrixXd &, const Eigen::VectorXd &, bool>(&APLRRegressor::calculate_term_importance), py::arg("X"), py::arg("sample_weight") = VectorXd(0), py::arg("cap_predictions_to_minmax_in_training") = true)
+        .def("calculate_local_feature_contribution", py::overload_cast<const Eigen::MatrixXd &, bool>(&APLRRegressor::calculate_local_feature_contribution), py::arg("X"), py::arg("cap_predictions_to_minmax_in_training") = true)
+        .def("calculate_local_term_contribution", py::overload_cast<const Eigen::MatrixXd &, bool>(&APLRRegressor::calculate_local_term_contribution), py::arg("X"), py::arg("cap_predictions_to_minmax_in_training") = true)
+        .def("calculate_local_contribution_from_selected_terms", py::overload_cast<const Eigen::MatrixXd &, const std::vector<size_t> &, bool>(&APLRRegressor::calculate_local_contribution_from_selected_terms), py::arg("X"), py::arg("predictor_indexes"), py::arg("cap_predictions_to_minmax_in_training") = true)
+        .def("calculate_terms", py::overload_cast<const Eigen::MatrixXd &, bool>(&APLRRegressor::calculate_terms), py::arg("X"), py::arg("cap_predictions_to_minmax_in_training") = true)
         .def("predict", py::overload_cast<const CppDataFrame &, bool>(&APLRRegressor::predict), py::arg("X_df"), py::arg("cap_predictions_to_minmax_in_training") = true)
-        .def("calculate_feature_importance", py::overload_cast<const CppDataFrame &, const VectorXd &>(&APLRRegressor::calculate_feature_importance), py::arg("X_df"), py::arg("sample_weight") = VectorXd(0))
-        .def("calculate_term_importance", py::overload_cast<const CppDataFrame &, const VectorXd &>(&APLRRegressor::calculate_term_importance), py::arg("X_df"), py::arg("sample_weight") = VectorXd(0))
-        .def("calculate_local_feature_contribution", py::overload_cast<const CppDataFrame &>(&APLRRegressor::calculate_local_feature_contribution), py::arg("X_df"))
-        .def("calculate_local_term_contribution", py::overload_cast<const CppDataFrame &>(&APLRRegressor::calculate_local_term_contribution), py::arg("X_df"))
-        .def("calculate_local_contribution_from_selected_terms", py::overload_cast<const CppDataFrame &, const std::vector<size_t> &>(&APLRRegressor::calculate_local_contribution_from_selected_terms), py::arg("X_df"), py::arg("predictor_indexes"))
-        .def("calculate_terms", py::overload_cast<const CppDataFrame &>(&APLRRegressor::calculate_terms), py::arg("X_df"))
+        .def("calculate_feature_importance", py::overload_cast<const CppDataFrame &, const VectorXd &, bool>(&APLRRegressor::calculate_feature_importance), py::arg("X_df"), py::arg("sample_weight") = VectorXd(0), py::arg("cap_predictions_to_minmax_in_training") = true)
+        .def("calculate_term_importance", py::overload_cast<const CppDataFrame &, const VectorXd &, bool>(&APLRRegressor::calculate_term_importance), py::arg("X_df"), py::arg("sample_weight") = VectorXd(0), py::arg("cap_predictions_to_minmax_in_training") = true)
+        .def("calculate_local_feature_contribution", py::overload_cast<const CppDataFrame &, bool>(&APLRRegressor::calculate_local_feature_contribution), py::arg("X_df"), py::arg("cap_predictions_to_minmax_in_training") = true)
+        .def("calculate_local_term_contribution", py::overload_cast<const CppDataFrame &, bool>(&APLRRegressor::calculate_local_term_contribution), py::arg("X_df"), py::arg("cap_predictions_to_minmax_in_training") = true)
+        .def("calculate_local_contribution_from_selected_terms", py::overload_cast<const CppDataFrame &, const std::vector<size_t> &, bool>(&APLRRegressor::calculate_local_contribution_from_selected_terms), py::arg("X_df"), py::arg("predictor_indexes"), py::arg("cap_predictions_to_minmax_in_training") = true)
+        .def("calculate_terms", py::overload_cast<const CppDataFrame &, bool>(&APLRRegressor::calculate_terms), py::arg("X_df"), py::arg("cap_predictions_to_minmax_in_training") = true)
         .def("get_term_names", &APLRRegressor::get_term_names)
         .def("get_term_affiliations", &APLRRegressor::get_term_affiliations)
         .def("get_unique_term_affiliations", &APLRRegressor::get_unique_term_affiliations)
@@ -198,9 +199,10 @@ PYBIND11_MODULE(aplr_cpp, m)
         .def("get_intercept", &APLRRegressor::get_intercept)
         .def("get_optimal_m", &APLRRegressor::get_optimal_m)
         .def("get_validation_tuning_metric", &APLRRegressor::get_validation_tuning_metric)
-        .def("get_main_effect_shape", &APLRRegressor::get_main_effect_shape, py::arg("predictor_index"))
+        .def("get_main_effect_shape", &APLRRegressor::get_main_effect_shape, py::arg("predictor_index"),
+             py::arg("cap_predictions_to_minmax_in_training") = true)
         .def("get_unique_term_affiliation_shape", &APLRRegressor::get_unique_term_affiliation_shape, py::arg("unique_term_affiliation"),
-             py::arg("max_rows_before_sampling") = 500000, py::arg("additional_points") = 250)
+             py::arg("max_rows_before_sampling") = 500000, py::arg("additional_points") = 250, py::arg("cap_predictions_to_minmax_in_training") = true)
         .def("get_cv_error", &APLRRegressor::get_cv_error)
         .def("get_num_cv_folds", &APLRRegressor::get_num_cv_folds)
         .def("set_intercept", &APLRRegressor::set_intercept, py::arg("value"))
@@ -416,15 +418,19 @@ PYBIND11_MODULE(aplr_cpp, m)
         .def_readwrite("coefficient", &Term::coefficient)
         .def_readwrite("coefficient_steps", &Term::coefficient_steps)
         .def_readwrite("estimated_term_importance", &Term::estimated_term_importance)
+        .def_readwrite("min_value_in_training", &Term::min_value_in_training)
+        .def_readwrite("max_value_in_training", &Term::max_value_in_training)
         .def_readwrite("predictor_affiliation", &Term::predictor_affiliation)
         .def(py::pickle(
             [](const Term &a) { // __getstate__
                 /* Return a tuple that fully encodes the state of the object */
                 return py::make_tuple(a.name, a.base_term, a.given_terms, a.split_point, a.direction_right, a.coefficient, a.coefficient_steps,
-                                      a.split_point_search_errors_sum, a.estimated_term_importance, a.predictor_affiliation);
+                                      a.split_point_search_errors_sum, a.estimated_term_importance, a.predictor_affiliation,
+                                      a.min_value_in_training, a.max_value_in_training);
             },
             [](py::tuple t) { // __setstate__
-                if (t.size() != 10)
+                const bool is_from_earlier_version{t.size() == 10}; // Did not have the lowest and highest value in training
+                if (!is_from_earlier_version && t.size() != 12)
                     throw std::runtime_error("Invalid state!");
 
                 /* Create a new C++ instance */
@@ -445,6 +451,11 @@ PYBIND11_MODULE(aplr_cpp, m)
                 a.split_point_search_errors_sum = split_point_search_errors_sum;
                 a.estimated_term_importance = estimated_term_importance;
                 a.predictor_affiliation = predictor_affiliation;
+                if (!is_from_earlier_version)
+                {
+                    a.min_value_in_training = t[10].cast<double>();
+                    a.max_value_in_training = t[11].cast<double>();
+                }
 
                 return a;
             }));
@@ -452,7 +463,7 @@ PYBIND11_MODULE(aplr_cpp, m)
     py::class_<APLRClassifier>(m, "APLRClassifier", py::module_local())
         .def(py::init<int &, double &, int &, int &, int &, int &, int &, int &, int &, double &, int &, int &, int &, bool &, int &, int &,
                       double &, double &, int &, double &, bool &, double &, double &>(),
-             py::arg("m") = 3000, py::arg("v") = 0.5, py::arg("random_state") = 0, py::arg("n_jobs") = 0, py::arg("cv_folds") = 5,
+             py::arg("m") = 10000, py::arg("v") = 0.5, py::arg("random_state") = 0, py::arg("n_jobs") = 0, py::arg("cv_folds") = 5,
              py::arg("bins") = 300, py::arg("verbosity") = 0,
              py::arg("max_interaction_level") = 1, py::arg("max_interactions") = 100000, py::arg("min_observations_in_split") = 0.3,
              py::arg("ineligible_boosting_steps_added") = 15, py::arg("max_eligible_terms") = 7,
@@ -475,9 +486,9 @@ PYBIND11_MODULE(aplr_cpp, m)
              py::arg("predictor_penalties_for_non_linearity") = std::vector<double>(),
              py::arg("predictor_penalties_for_interactions") = std::vector<double>(),
              py::arg("predictor_min_observations_in_split") = std::vector<double>())
-        .def("predict_class_probabilities", py::overload_cast<const Eigen::MatrixXd &, bool>(&APLRClassifier::predict_class_probabilities), py::arg("X"), py::arg("cap_predictions_to_minmax_in_training") = false)
-        .def("predict", py::overload_cast<const Eigen::MatrixXd &, bool>(&APLRClassifier::predict), py::arg("X"), py::arg("cap_predictions_to_minmax_in_training") = false)
-        .def("calculate_local_feature_contribution", py::overload_cast<const Eigen::MatrixXd &>(&APLRClassifier::calculate_local_feature_contribution), py::arg("X"))
+        .def("predict_class_probabilities", py::overload_cast<const Eigen::MatrixXd &, bool>(&APLRClassifier::predict_class_probabilities), py::arg("X"), py::arg("cap_predictions_to_minmax_in_training") = true)
+        .def("predict", py::overload_cast<const Eigen::MatrixXd &, bool>(&APLRClassifier::predict), py::arg("X"), py::arg("cap_predictions_to_minmax_in_training") = true)
+        .def("calculate_local_feature_contribution", py::overload_cast<const Eigen::MatrixXd &, bool>(&APLRClassifier::calculate_local_feature_contribution), py::arg("X"), py::arg("cap_predictions_to_minmax_in_training") = true)
         .def("get_categories", &APLRClassifier::get_categories)
         .def("get_logit_model", &APLRClassifier::get_logit_model, py::arg("category"))
         .def("get_validation_error_steps", &APLRClassifier::get_validation_error_steps)
@@ -485,9 +496,9 @@ PYBIND11_MODULE(aplr_cpp, m)
         .def("get_feature_importance", &APLRClassifier::get_feature_importance)
         .def("get_unique_term_affiliations", &APLRClassifier::get_unique_term_affiliations)
         .def("get_base_predictors_in_each_unique_term_affiliation", &APLRClassifier::get_base_predictors_in_each_unique_term_affiliation)
-        .def("predict_class_probabilities", py::overload_cast<const CppDataFrame &, bool>(&APLRClassifier::predict_class_probabilities), py::arg("X_df"), py::arg("cap_predictions_to_minmax_in_training") = false)
-        .def("predict", py::overload_cast<const CppDataFrame &, bool>(&APLRClassifier::predict), py::arg("X_df"), py::arg("cap_predictions_to_minmax_in_training") = false)
-        .def("calculate_local_feature_contribution", py::overload_cast<const CppDataFrame &>(&APLRClassifier::calculate_local_feature_contribution), py::arg("X_df"))
+        .def("predict_class_probabilities", py::overload_cast<const CppDataFrame &, bool>(&APLRClassifier::predict_class_probabilities), py::arg("X_df"), py::arg("cap_predictions_to_minmax_in_training") = true)
+        .def("predict", py::overload_cast<const CppDataFrame &, bool>(&APLRClassifier::predict), py::arg("X_df"), py::arg("cap_predictions_to_minmax_in_training") = true)
+        .def("calculate_local_feature_contribution", py::overload_cast<const CppDataFrame &, bool>(&APLRClassifier::calculate_local_feature_contribution), py::arg("X_df"), py::arg("cap_predictions_to_minmax_in_training") = true)
         .def("set_progress_callback", &APLRClassifier::set_progress_callback, py::arg("callback"))
         .def("clear_progress_callback", &APLRClassifier::clear_progress_callback)
         .def("clear_cv_results", &APLRClassifier::clear_cv_results)

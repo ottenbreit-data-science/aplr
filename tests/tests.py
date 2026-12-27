@@ -1701,5 +1701,682 @@ class TestAPLRCvResults(unittest.TestCase):
         self.assertTrue(np.array_equal(fold1_indexes, np.arange(50, 100)))
 
 
+class TestMemorySafety(unittest.TestCase):
+    def setUp(self):
+        rng = np.random.default_rng(0)
+        self.X = rng.normal(size=(80, 3))
+        self.y = self.X[:, 0] + np.maximum(self.X[:, 1], 0.0)
+        self.group = np.repeat(np.arange(8), 10)
+
+    def _regressor(self, **kwargs):
+        return APLRRegressor(**{"m": 30, "n_jobs": 1, "cv_folds": 2, **kwargs})
+
+    def test_group_with_incorrect_length_is_rejected(self):
+        for loss_function in ["mse", "group_mse", "group_mse_cycle"]:
+            with self.subTest(loss_function=loss_function):
+                with self.assertRaises(RuntimeError):
+                    self._regressor(loss_function=loss_function).fit(
+                        self.X, self.y, group=self.group[:-1]
+                    )
+
+    def test_custom_functions_returning_an_incorrect_size_are_rejected(self):
+        with self.assertRaises(RuntimeError):
+            self._regressor(
+                loss_function="custom_function",
+                calculate_custom_loss_function=lambda y, p, w, g, o: float(
+                    np.mean((y - p) ** 2)
+                ),
+                calculate_custom_negative_gradient_function=lambda y, p, g, o: (y - p)[
+                    :3
+                ],
+            ).fit(self.X, self.y)
+        with self.assertRaises(RuntimeError):
+            self._regressor(
+                link_function="custom_function",
+                calculate_custom_transform_linear_predictor_to_predictions_function=lambda p: p[
+                    :3
+                ],
+                calculate_custom_differentiate_predictions_wrt_linear_predictor_function=np.ones_like,
+            ).fit(self.X, self.y)
+
+    def test_interaction_constraints_with_index_out_of_bounds_are_rejected(self):
+        with self.assertRaises(RuntimeError):
+            self._regressor(preprocess=False).fit(
+                self.X, self.y, interaction_constraints=[[0, 3]]
+            )
+
+    def test_too_few_names_are_rejected(self):
+        model = self._regressor().fit(self.X, self.y)
+        with self.assertRaises(RuntimeError):
+            model.set_term_names(["a"])
+        self.assertTrue(np.all(np.isfinite(model.predict(self.X))))
+
+    def test_group_mse_by_prediction_with_zero_bins(self):
+        model = self._regressor(
+            validation_tuning_metric="group_mse_by_prediction",
+            group_mse_by_prediction_bins=0,
+        ).fit(self.X, self.y)
+        self.assertTrue(np.all(np.isfinite(model.predict(self.X))))
+
+    def test_failed_fit_does_not_influence_a_later_fit(self):
+        def failing_metric(y, predictions, sample_weight, group, other_data):
+            raise ValueError("failure during training")
+
+        for n_jobs in [1, 2]:
+            with self.subTest(n_jobs=n_jobs):
+                expected = self._regressor(n_jobs=n_jobs).fit(self.X[:, :2], self.y)
+                model = self._regressor(
+                    n_jobs=n_jobs,
+                    validation_tuning_metric="custom_function",
+                    calculate_custom_validation_error_function=failing_metric,
+                )
+                with self.assertRaises(RuntimeError):
+                    model.fit(self.X, self.y)
+                with self.assertRaises(RuntimeError):
+                    model.predict(self.X)
+                model.validation_tuning_metric = "default"
+                model.fit(self.X[:, :2], self.y)
+                np.testing.assert_array_equal(
+                    model.predict(self.X[:, :2]), expected.predict(self.X[:, :2])
+                )
+
+    def test_refit_equals_a_new_fit(self):
+        labels = np.where(self.y > 1, "high", np.where(self.y > 0, "mid", "low"))
+        two_labels = np.where(self.y > 0, "high", "low")
+        X_df = pd.DataFrame(self.X, columns=["a", "b", "c"])
+        X_df["category"] = np.where(self.X[:, 2] > 0, "x", "y")
+
+        regressor = self._regressor().fit(X_df, self.y)
+        regressor.fit(self.X[:, :2], self.y)
+        expected = self._regressor().fit(self.X[:, :2], self.y)
+        np.testing.assert_array_equal(
+            regressor.predict(self.X[:, :2]), expected.predict(self.X[:, :2])
+        )
+
+        options = {"m": 30, "n_jobs": 1, "cv_folds": 2}
+        classifier = APLRClassifier(**options).fit(X_df, labels)
+        classifier.fit(self.X[:, :2], two_labels)
+        expected = APLRClassifier(**options).fit(self.X[:, :2], two_labels)
+        self.assertEqual(classifier.get_categories(), expected.get_categories())
+        np.testing.assert_array_equal(
+            classifier.predict_class_probabilities(self.X[:, :2]),
+            expected.predict_class_probabilities(self.X[:, :2]),
+        )
+
+    def test_input_is_not_modified_by_fit_and_predict(self):
+        X_df = pd.DataFrame(self.X, columns=["a", "b", "c"])
+        X_df.iloc[3, 1] = np.nan
+        X_df["category"] = np.where(self.X[:, 2] > 0, "x", "y")
+        X_df_before = X_df.copy(deep=True)
+        X_before, y_before = self.X.copy(), self.y.copy()
+        model = self._regressor().fit(X_df, self.y)
+        np.testing.assert_array_equal(model.predict(X_df), model.predict(X_df))
+        self._regressor().fit(self.X, self.y).predict(self.X)
+        pd.testing.assert_frame_equal(X_df, X_df_before)
+        np.testing.assert_array_equal(self.X, X_before)
+        np.testing.assert_array_equal(self.y, y_before)
+
+
+class TestBoostingConsistency(unittest.TestCase):
+    def setUp(self):
+        rng = np.random.default_rng(1)
+        self.X = rng.normal(size=(300, 5))
+        self.y = (
+            self.X[:, 0]
+            + np.maximum(self.X[:, 1], 0.0) * self.X[:, 2]
+            + np.sin(2.0 * self.X[:, 3])
+            + rng.normal(size=300)
+        )
+
+    def test_validation_errors_are_consistent_with_the_model_after_going_back_to_the_best_step(
+        self,
+    ):
+        cases = {
+            "main effects first": {"boosting_steps_before_interactions_are_allowed": 60},
+            "linear effects first": {"num_first_steps_with_linear_effects_only": 60},
+            "both": {
+                "num_first_steps_with_linear_effects_only": 60,
+                "boosting_steps_before_interactions_are_allowed": 120,
+            },
+            "early stopping": {
+                "boosting_steps_before_interactions_are_allowed": 150,
+                "early_stopping_rounds": 10,
+            },
+            "log link": {
+                "boosting_steps_before_interactions_are_allowed": 60,
+                "link_function": "log",
+            },
+        }
+        for name, parameters in cases.items():
+            with self.subTest(name):
+                y = np.exp(self.y / 10.0) if "link_function" in parameters else self.y
+                model = APLRRegressor(m=200, n_jobs=1, cv_folds=3, **parameters)
+                model.fit(self.X, y)
+                errors = model.get_validation_error_steps()
+                folds_continuing_after_the_first_phase = 0
+                for fold in range(model.get_num_cv_folds()):
+                    folds_continuing_after_the_first_phase += (
+                        np.argmin(errors[:, fold]) >= 60
+                    )
+                    indexes = model.get_cv_validation_indexes(fold)
+                    predictions = model.get_cv_validation_predictions(fold)
+                    np.testing.assert_allclose(
+                        np.mean((y[indexes] - predictions) ** 2),
+                        np.min(errors[:, fold]),
+                        rtol=1e-8,
+                    )
+                self.assertGreater(folds_continuing_after_the_first_phase, 0)
+
+    def test_m_does_not_influence_the_first_boosting_steps(self):
+        def fit(m):
+            return APLRRegressor(
+                m=m,
+                n_jobs=1,
+                cv_folds=2,
+                max_interaction_level=3,
+                penalty_for_interactions=0.0,
+                ineligible_boosting_steps_added=5,
+            ).fit(self.X, self.y)
+
+        expected = fit(200).get_validation_error_steps()
+        for m in [8, 10, 12, 14, 16, 20, 40]:
+            with self.subTest(m=m):
+                np.testing.assert_array_equal(
+                    fit(m).get_validation_error_steps(), expected[:m]
+                )
+
+
+class TestArgumentsAndEdgeCases(unittest.TestCase):
+    def setUp(self):
+        self.rng = np.random.default_rng(0)
+        self.X = self.rng.normal(size=(400, 3))
+        self.y = self.X[:, 0] + 0.3 * self.rng.normal(size=400)
+
+    def _regressor(self, **kwargs):
+        return APLRRegressor(**{"m": 100, "n_jobs": 1, **kwargs})
+
+    def _classifier(self, **kwargs):
+        return APLRClassifier(**{"m": 100, "n_jobs": 1, **kwargs})
+
+    def test_classifier_arguments_refer_to_the_original_columns(self):
+        X = pd.DataFrame(
+            {
+                "category": self.rng.choice(list("abc"), 400),
+                "x": self.X[:, 0],
+                "z": self.X[:, 1],
+            }
+        )
+        X.loc[5, "z"] = np.nan
+        y = np.where(self.y > 0, "0", "1")  # P("0") increases with x
+
+        def get_coefficients_of_x(constraint):
+            model = self._classifier().fit(
+                X,
+                y,
+                monotonic_constraints=[0, constraint, 0],
+                interaction_constraints=[[0], [1], [2]],
+                predictor_learning_rates=[0.5, 0.5, 0.0],
+            )
+            logit_model = model.get_logit_model("0")
+            self.assertTrue(np.all(logit_model.get_term_interaction_levels() == 0))
+            affiliations = np.array(logit_model.get_term_affiliations())
+            self.assertFalse(any(name.startswith("z") for name in affiliations))
+            return logit_model.get_term_coefficients()[1:][affiliations == "x"]
+
+        self.assertTrue(np.all(get_coefficients_of_x(1) > 0))
+        self.assertGreater(len(get_coefficients_of_x(1)), 0)
+        self.assertEqual(len(get_coefficients_of_x(-1)), 0)
+
+    def test_constraint_on_column_named_like_a_missing_indicator(self):
+        X = pd.DataFrame({"a": self.X[:, 1], "a_is_missing": self.X[:, 0]})
+        X.loc[::5, "a"] = np.nan
+        model = self._regressor().fit(X, self.y, monotonic_constraints=[0, -1])
+        # Column 0 is a, 1 is the indicator for a and 2 is a_is_missing
+        self.assertNotIn(2, model.get_term_main_predictor_indexes())
+
+    def test_arguments_that_do_not_match_the_columns_are_rejected(self):
+        for arguments in [
+            {"monotonic_constraints": [1]},
+            {"interaction_constraints": [[0, 3]]},
+            {"interaction_constraints": [[]]},
+            {"prioritized_predictors_indexes": [3]},
+            {"predictor_learning_rates": [0.1]},
+        ]:
+            for preprocess in [True, False]:
+                with self.subTest(arguments=arguments, preprocess=preprocess):
+                    with self.assertRaises(RuntimeError):
+                        self._regressor(preprocess=preprocess).fit(
+                            self.X, self.y, **arguments
+                        )
+                    with self.assertRaises(RuntimeError):
+                        self._classifier(preprocess=preprocess).fit(
+                            self.X, np.where(self.y > 0, "a", "b"), **arguments
+                        )
+
+    def test_second_logit_model_in_two_class_case(self):
+        y = np.where(self.y > 0.9, "b", "a")
+        model = self._classifier().fit(self.X, y)
+        first, second = model.get_logit_model("a"), model.get_logit_model("b")
+        np.testing.assert_allclose(
+            first.get_cv_validation_predictions(0)
+            + second.get_cv_validation_predictions(0),
+            1.0,
+        )
+        np.testing.assert_array_equal(
+            second.get_cv_y(0), y[second.get_cv_validation_indexes(0)] == "b"
+        )
+        X_extreme = self.X * 10
+        np.testing.assert_allclose(
+            first.predict(X_extreme, True) + second.predict(X_extreme, True), 1.0
+        )
+
+    def test_logit_model_accepts_the_same_data_as_the_classifier(self):
+        X = pd.DataFrame(self.X, columns=["a", "b", "c"])
+        X["category"] = self.rng.choice(["x", "y"], 400)
+        X.loc[3, "a"] = np.nan
+        model = self._classifier().fit(X, np.where(self.y > 0, "b", "a"))
+        np.testing.assert_allclose(
+            model.get_logit_model("a").predict(X, False),
+            model.predict_class_probabilities(X)[:, 0],
+        )
+
+    def test_group_mse_cycle_with_another_tuning_metric(self):
+        model = self._regressor(
+            loss_function="group_mse_cycle", validation_tuning_metric="mse"
+        ).fit(self.X, self.y)
+        self.assertTrue(np.all(np.isfinite(model.predict(self.X))))
+
+    def test_infinite_time_limit_does_not_stop_training(self):
+        expected = self._regressor().fit(self.X, self.y).predict(self.X)
+        for time_limit in [np.inf, 1e15]:
+            model = self._regressor(time_limit=time_limit).fit(self.X, self.y)
+            np.testing.assert_array_equal(model.predict(self.X), expected)
+
+    def test_dispersion_parameter_does_not_depend_on_scaling_with_log_link(self):
+        mu = np.exp(1.5 + self.X[:, 0])
+        y = self.rng.negative_binomial(1, 1 / (1 + mu)).astype(float)
+
+        def loss(y, predictions, *_):
+            return np.mean(np.log(1 + predictions)) - np.mean(
+                y * np.log(predictions / (1 + predictions))
+            )
+
+        custom_functions = {
+            "calculate_custom_loss_function": loss,
+            "calculate_custom_negative_gradient_function": lambda y, p, *_: (y - p)
+            / (p * (1 + p)),
+            "calculate_custom_hessian_function": lambda y, p, *_: (
+                p * (1 + p) + (y - p) * (1 + 2 * p)
+            )
+            / (p * (1 + p)) ** 2,
+        }
+        options = {"link_function": "log", "early_stopping_rounds": 1000, "m": 300}
+        model = self._regressor(
+            loss_function="negative_binomial", dispersion_parameter=1.0, **options
+        ).fit(self.X, y)
+        custom_model = self._regressor(
+            loss_function="custom_function", **custom_functions, **options
+        ).fit(self.X, y)
+        self.assertAlmostEqual(
+            model.get_cv_error() / custom_model.get_cv_error(), 1.0, places=2
+        )
+
+        for loss_function in ["cauchy", "huber"]:
+            with self.subTest(loss_function=loss_function):
+                predictions = [
+                    self._regressor(
+                        loss_function=loss_function,
+                        dispersion_parameter=factor,
+                        link_function="log",
+                    )
+                    .fit(self.X, factor * (y + 1.0))
+                    .predict(self.X)
+                    / factor
+                    for factor in [1.0, 16.0]
+                ]
+                np.testing.assert_allclose(predictions[0], predictions[1], rtol=1e-6)
+
+    def test_exponential_power_with_low_dispersion_parameter(self):
+        for dispersion_parameter in [0.8, 1.0]:
+            with self.subTest(dispersion_parameter=dispersion_parameter):
+                y = np.round(self.y, 1)
+                model = self._regressor(
+                    loss_function="exponential_power",
+                    dispersion_parameter=dispersion_parameter,
+                ).fit(self.X, y)
+                self.assertGreater(np.corrcoef(model.predict(self.X), y)[0, 1], 0.9)
+
+    def test_zero_weights(self):
+        group = np.arange(400) % 8
+        sample_weight = np.where(group == 3, 0.0, 1.0)
+        model = self._regressor(loss_function="group_mse").fit(
+            self.X, self.y, sample_weight=sample_weight, group=group
+        )
+        self.assertGreater(len(model.get_term_names()), 1)
+        self.assertTrue(np.isfinite(model.get_cv_error()))
+        with self.assertRaisesRegex(RuntimeError, "greater than zero"):
+            self._regressor().fit(self.X, self.y, sample_weight=np.zeros(400))
+
+    def test_weighted_gini_equals_repeating_rows(self):
+        y = np.exp(self.y)
+        weights = self.rng.integers(1, 4, 400)
+        cv_observations = np.where(np.arange(400) % 2, -1, 1)[:, None]
+        rows = np.repeat(np.arange(400), weights)
+        options = {
+            "validation_tuning_metric": "negative_gini",
+            "min_observations_in_split": 1,
+        }
+        weighted = self._regressor(**options).fit(
+            self.X,
+            y,
+            sample_weight=weights.astype(float),
+            cv_observations=cv_observations,
+        )
+        repeated = self._regressor(**options).fit(
+            self.X[rows], y[rows], cv_observations=cv_observations[rows]
+        )
+        self.assertAlmostEqual(
+            weighted.get_cv_error(), repeated.get_cv_error(), places=6
+        )
+
+    def test_integer_column_names(self):
+        model = self._regressor().fit(pd.DataFrame(self.X), self.y)
+        expected = self._regressor().fit(self.X, self.y)
+        np.testing.assert_array_equal(
+            model.predict(pd.DataFrame(self.X)), expected.predict(self.X)
+        )
+
+
+class TestCurvature(unittest.TestCase):
+    def test_boosting_does_not_diverge_when_the_hessian_can_be_negative(self):
+        cases = [
+            ("mse", "log", 1.5),
+            ("custom_function", "log", 1.5),
+            ("tweedie", "log", 2.5),
+            ("gamma", "identity", 1.5),
+            ("tweedie", "identity", 1.5),
+        ]
+        for loss_function, link_function, dispersion_parameter in cases:
+            with self.subTest(loss_function=loss_function, link_function=link_function):
+                largest_errors = []
+                for seed in range(8):
+                    rng = np.random.default_rng(seed)
+                    X = rng.normal(size=(300, 5))
+                    y = np.exp(
+                        (
+                            X[:, 0]
+                            + np.maximum(X[:, 1], 0.0) * X[:, 2]
+                            + np.sin(2.0 * X[:, 3])
+                            + rng.normal(size=300)
+                        )
+                        / 2.0
+                    )
+                    model = APLRRegressor(
+                        m=100,
+                        n_jobs=1,
+                        loss_function=loss_function,
+                        link_function=link_function,
+                        dispersion_parameter=dispersion_parameter,
+                        calculate_custom_loss_function=lambda y, p, *_: np.mean(
+                            (y - p) ** 2
+                        ),
+                        calculate_custom_negative_gradient_function=lambda y, p, *_: y
+                        - p,
+                        calculate_custom_hessian_function=lambda y, p, *_: np.ones_like(
+                            y
+                        ),
+                    ).fit(X, y)
+                    self.assertGreater(len(model.get_term_names()), 1)
+                    largest_errors.append(
+                        np.mean((y - model.predict(X, False)) ** 2) / np.var(y)
+                    )
+                self.assertLess(np.max(largest_errors), 1.0)
+
+    def test_negative_binomial_with_a_region_of_almost_only_zeros(self):
+        for seed in range(6):
+            with self.subTest(seed=seed):
+                rng = np.random.default_rng(seed)
+                X = rng.normal(size=(1000, 3))
+                expected = np.exp(4.4 + 0.3 * X[:, 0])
+                in_region = X[:, 1] > 0.5
+                y = rng.poisson(expected).astype(float)
+                y[in_region & (rng.random(1000) < 0.99)] = 0.0
+                expected[in_region] *= 0.01
+                model = APLRRegressor(
+                    m=100,
+                    n_jobs=1,
+                    loss_function="negative_binomial",
+                    link_function="log",
+                    dispersion_parameter=1.0,
+                ).fit(X, y)
+                error = np.mean((expected - model.predict(X, False)) ** 2)
+                self.assertLess(error / np.var(expected), 0.3)
+
+
+class TestTermsAreCappedToTrainingRange(unittest.TestCase):
+    def setUp(self):
+        rng = np.random.default_rng(1)
+        self.X = rng.uniform(-1.0, 1.0, size=(800, 3))
+        # The third predictor is only high when the second one is, so that some combinations are new
+        self.X[self.X[:, 1] < 0.0, 2] -= 1.0
+        self.y = (
+            self.X[:, 0]
+            - 2.0 * self.X[:, 1]
+            + 3.0 * self.X[:, 2] * (self.X[:, 1] > 0.0)
+            + rng.normal(size=800) * 0.1
+        )
+        self.labels = np.where(self.y > 0.0, "high", "low").tolist()
+        self.extreme = np.concatenate(
+            [rng.uniform(-10.0, 10.0, size=(200, 3)), rng.uniform(-1.0, 1.0, (200, 3))]
+        )
+        self.regressor = APLRRegressor(m=200, n_jobs=1).fit(self.X, self.y)
+
+    def check_contributions(self, model):
+        in_training = np.asarray(model.calculate_local_term_contribution(self.X, False))
+        np.testing.assert_array_equal(
+            model.calculate_local_term_contribution(self.X), in_training
+        )
+        capped = np.asarray(model.calculate_local_term_contribution(self.extreme))
+        not_capped = np.asarray(
+            model.calculate_local_term_contribution(self.extreme, False)
+        )
+        lowest, highest = in_training.min(axis=0), in_training.max(axis=0)
+        self.assertTrue(np.any((not_capped < lowest) | (not_capped > highest)))
+        np.testing.assert_allclose(
+            capped, np.clip(not_capped, lowest, highest), atol=1e-12
+        )
+        coefficients = np.asarray(model.get_term_coefficients())[1:]
+        for cap, expected in ((True, capped), (False, not_capped)):
+            np.testing.assert_allclose(
+                np.asarray(model.calculate_terms(self.extreme, cap)) * coefficients,
+                expected,
+                atol=1e-12,
+            )
+            np.testing.assert_allclose(
+                np.sum(model.calculate_local_feature_contribution(self.extreme, cap), 1),
+                expected.sum(axis=1),
+                atol=1e-9,
+            )
+            np.testing.assert_allclose(
+                model.calculate_term_importance(
+                    self.extreme, cap_predictions_to_minmax_in_training=cap
+                ),
+                expected.std(axis=0),
+                atol=1e-9,
+            )
+        return model.get_intercept() + capped.sum(axis=1)
+
+    def test_regressor(self):
+        model = self.regressor
+        linear_predictor = self.check_contributions(model)
+        cpp_model = model.APLRRegressor
+        np.testing.assert_allclose(
+            model.predict(self.extreme),
+            np.clip(
+                linear_predictor,
+                cpp_model.min_training_prediction_or_response,
+                cpp_model.max_training_prediction_or_response,
+            ),
+            atol=1e-9,
+        )
+        np.testing.assert_allclose(
+            model.predict(self.extreme, False),
+            model.get_intercept()
+            + np.sum(model.calculate_local_term_contribution(self.extreme, False), 1),
+            atol=1e-9,
+        )
+
+    def test_main_effects_are_constant_outside_the_training_range(self):
+        model = APLRRegressor(m=200, n_jobs=1, max_interaction_level=0).fit(
+            self.X, self.y
+        )
+        for predictor in range(3):
+            for limit, outside in (
+                (self.X[:, predictor].min(), -50.0),
+                (self.X[:, predictor].max(), 50.0),
+            ):
+                X = np.zeros((2, 3))
+                X[:, predictor] = limit, outside
+                capped = np.sum(model.calculate_local_term_contribution(X), 1)
+                self.assertAlmostEqual(capped[0], capped[1], places=9)
+                not_capped = np.sum(
+                    model.calculate_local_term_contribution(X, False), 1
+                )
+                self.assertGreater(abs(not_capped[0] - not_capped[1]), 1.0)
+
+    def test_classifier(self):
+        model = APLRClassifier(m=100, n_jobs=1).fit(self.X, self.labels)
+        logit_models = [model.get_logit_model(c) for c in model.get_categories()]
+        for logit_model in logit_models:
+            self.check_contributions(logit_model)
+        for cap in (True, False):
+            expected = np.column_stack(
+                [logit_model.predict(self.extreme, cap) for logit_model in logit_models]
+            )
+            expected /= expected.sum(axis=1, keepdims=True)
+            np.testing.assert_allclose(
+                model.predict_class_probabilities(self.extreme, cap), expected
+            )
+        np.testing.assert_array_equal(
+            model.predict_class_probabilities(self.extreme),
+            model.predict_class_probabilities(self.extreme, True),
+        )
+        self.assertEqual(
+            list(model.predict(self.extreme)), list(model.predict(self.extreme, True))
+        )
+        contributions = model.calculate_local_feature_contribution(self.extreme)
+        for row, category in enumerate(model.predict(self.extreme)):
+            logit_model = model.get_logit_model(category)
+            self.assertAlmostEqual(
+                contributions[row].sum(),
+                np.sum(
+                    logit_model.calculate_local_term_contribution(
+                        self.extreme[row : row + 1]
+                    )
+                ),
+                places=9,
+            )
+
+    def test_shapes_agree_with_contributions(self):
+        largest_differences = []
+        for affiliation, predictors in zip(
+            self.regressor.get_unique_term_affiliations(),
+            self.regressor.get_base_predictors_in_each_unique_term_affiliation(),
+        ):
+            shapes = {}
+            for cap in (True, False):
+                shape = np.asarray(
+                    self.regressor.get_unique_term_affiliation_shape(
+                        affiliation,
+                        2000,
+                        10,
+                        cap_predictions_to_minmax_in_training=cap,
+                    )
+                )
+                X = np.zeros((len(shape), 3))
+                X[:, predictors] = shape[:, :-1]
+                np.testing.assert_allclose(
+                    self.regressor.calculate_local_contribution_from_selected_terms(
+                        X, predictors, cap
+                    ),
+                    shape[:, -1],
+                    atol=1e-9,
+                )
+                shapes[cap] = shape
+            np.testing.assert_array_equal(
+                self.regressor.get_unique_term_affiliation_shape(affiliation, 2000, 10),
+                shapes[True],
+            )
+            if len(predictors) == 2:
+                largest_differences.append(
+                    np.max(np.abs(shapes[True][:, -1] - shapes[False][:, -1]))
+                )
+        self.assertGreater(max(largest_differences), 0.1)
+
+    def test_main_effect_shapes_agree_with_affiliation_shapes(self):
+        model = APLRRegressor(m=200, n_jobs=1, max_interaction_level=0).fit(
+            self.X, self.y
+        )
+        for affiliation, (predictor,) in zip(
+            model.get_unique_term_affiliations(),
+            model.get_base_predictors_in_each_unique_term_affiliation(),
+        ):
+            shapes = {
+                cap: model.get_main_effect_shape(predictor, cap)
+                for cap in (True, False)
+            }
+            for cap, shape in shapes.items():
+                expected = model.get_unique_term_affiliation_shape(
+                    affiliation, cap_predictions_to_minmax_in_training=cap
+                )
+                self.assertEqual(shape, dict(np.asarray(expected).tolist()))
+            self.assertEqual(model.get_main_effect_shape(predictor), shapes[True])
+            # Only the points just outside of the training range can differ
+            x = self.X[:, predictor]
+            different = [k for k, v in shapes[True].items() if v != shapes[False][k]]
+            self.assertGreater(len(different), 0)
+            self.assertTrue(all(k < x.min() or k > x.max() for k in different))
+
+    def test_plots_use_the_same_shapes(self):
+        try:
+            import matplotlib
+
+            matplotlib.use("Agg")
+        except ImportError:
+            self.skipTest("matplotlib is not installed")
+        affiliation = next(
+            a for a in self.regressor.get_unique_term_affiliations() if " & " in a
+        )
+        images = {}
+        with tempfile.TemporaryDirectory() as directory:
+            for options in ((), (True,), (False,)):
+                path = os.path.join(directory, "shape.png")
+                self.regressor.plot_affiliation_shape(
+                    affiliation, False, True, path, *options
+                )
+                with open(path, "rb") as file:
+                    images[options] = file.read()
+        self.assertEqual(images[()], images[(True,)])
+        self.assertNotEqual(images[(True,)], images[(False,)])
+
+    def test_limits_are_kept_when_pickling(self):
+        restored = pickle.loads(pickle.dumps(self.regressor))
+        for cap in (True, False):
+            np.testing.assert_array_equal(
+                restored.predict(self.extreme, cap),
+                self.regressor.predict(self.extreme, cap),
+            )
+
+    def test_terms_from_earlier_versions_have_no_limits(self):
+        term = self.regressor.APLRRegressor.terms[0]
+        self.assertTrue(np.isfinite(term.min_value_in_training))
+        earlier_state = term.__getstate__()[:10]
+        restored = type(term).__new__(type(term))
+        restored.__setstate__(earlier_state)
+        self.assertEqual(restored.coefficient, term.coefficient)
+        self.assertTrue(np.isnan(restored.min_value_in_training))
+        self.assertTrue(np.isnan(restored.max_value_in_training))
+
+
 if __name__ == "__main__":
     unittest.main()

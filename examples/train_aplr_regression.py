@@ -42,7 +42,7 @@ loss_function = "mse"
 link_function = "identity"
 for params in param_grid:
     model = APLRRegressor(
-        m=3000,
+        m=10000,
         v=0.5,
         max_interaction_level=1,
         loss_function=loss_function,

@@ -284,6 +284,10 @@ class Tests
         check("term state accessors", !term.get_can_be_used_as_a_given_term() && is_approximately_equal(term.get_estimated_term_importance(), 2.0));
         Term copy = term;
         check("term copy resets ineligibility", copy.ineligible_boosting_steps == 0 && Term::equals_given_terms(term, copy));
+        Term term_to_move{term};
+        term_to_move.ineligible_boosting_steps = 4;
+        const Term moved{std::move(term_to_move)};
+        check("moving a term keeps ineligibility", moved.ineligible_boosting_steps == 4 && Term::equals_given_terms(term, moved));
         VectorXd gradient(3), sample_weight = VectorXd::Ones(3);
         gradient << 0.0, 1.0, 2.0;
         term.estimate_split_point(input, gradient, sample_weight, 3, 0.5, 1, false, 0.0, 0.0, 0.0, 1.0);
@@ -945,6 +949,69 @@ class Tests
         check("classifier rejects negative time limit", threw);
     }
 
+    void memory_safety()
+    {
+        const double nan{std::numeric_limits<double>::quiet_NaN()};
+        VectorXd values_with_nan(40);
+        for (Index i = 0; i < values_with_nan.size(); ++i)
+            values_with_nan[i] = i % 3 == 0 ? nan : static_cast<double>(40 - i);
+        VectorXi sorted_indexes{sort_indexes_ascending(values_with_nan)};
+        check("sorting places NaN last", sorted_indexes.size() == 40 && sorted_indexes[0] == 38 && std::isnan(values_with_nan[sorted_indexes[39]]));
+
+        ThreadPool pool(3);
+        std::vector<std::future<int>> results;
+        for (int i = 0; i < 50; ++i)
+            results.push_back(pool.enqueue([i]
+                                           { return i; }));
+        int sum{0};
+        for (auto &result : results)
+            sum += result.get();
+        check("thread pool completes all tasks", sum == 1225);
+
+        const RegressionFixture fixture{make_regression_fixture()};
+        APLRRegressor model;
+        model.m = 20;
+        model.n_jobs = 2;
+        model.cv_folds = 2;
+        auto fit_fails = [&](const VectorXi &group)
+        {
+            try
+            {
+                model.fit(fixture.train, fixture.response, fixture.weights, {}, MatrixXi(0, 0), {}, {}, group);
+            }
+            catch (const std::runtime_error &)
+            {
+                return true;
+            }
+            return false;
+        };
+        model.loss_function = "group_mse";
+        check("group with incorrect length is rejected", fit_fails(VectorXi::Zero(5)));
+        model.loss_function = "custom_function";
+        model.calculate_custom_loss_function = calculate_custom_loss;
+        model.calculate_custom_negative_gradient_function = [](const VectorXd &y, const VectorXd &, const VectorXi &, const MatrixXd &)
+        { return VectorXd(VectorXd::Zero(y.size() - 1)); };
+        check("custom gradient with incorrect length is rejected", fit_fails(VectorXi(0)));
+        bool prediction_fails{false};
+        try
+        {
+            model.predict(fixture.test);
+        }
+        catch (const std::runtime_error &)
+        {
+            prediction_fails = true;
+        }
+        check("model is untrained after a failed fit", prediction_fails);
+        model.loss_function = "mse";
+        check("model can be fitted after a failed fit", !fit_fails(VectorXi(0)));
+        APLRRegressor new_model;
+        new_model.m = 20;
+        new_model.n_jobs = 2;
+        new_model.cv_folds = 2;
+        new_model.fit(fixture.train, fixture.response, fixture.weights);
+        check("failed fit does not influence a later fit", approximately_equal_matrix(model.predict(fixture.test), new_model.predict(fixture.test), 0.0));
+    }
+
 public:
     int run()
     {
@@ -984,6 +1051,8 @@ public:
              { validation_and_edge_cases(); });
         test("time limit", [this]
              { time_limit_behavior(); });
+        test("memory safety", [this]
+             { memory_safety(); });
         std::cout << "Passed " << passed << " checks; failed " << failed << " checks.\n";
         return failed == 0 ? 0 : 1;
     }

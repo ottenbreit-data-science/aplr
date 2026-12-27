@@ -39,7 +39,7 @@ param_grid = ParameterGrid(
 best_model: APLRClassifier = None
 for params in param_grid:
     model = APLRClassifier(
-        m=3000,
+        m=10000,
         v=0.5,
         max_interaction_level=1,
         validation_ratio=validation_ratio,

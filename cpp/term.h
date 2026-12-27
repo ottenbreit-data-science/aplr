@@ -54,15 +54,15 @@ struct CoefficientEstimate
 class Term
 {
 private:
-    size_t min_observations_in_split;
-    double v;
+    size_t min_observations_in_split{0};
+    double v{0.0};
     int monotonic_constraint;
     int interaction_constraint;
-    bool linear_effects_only_in_this_boosting_step;
-    double penalty_for_non_linearity;
-    double penalty_for_interactions;
-    double ridge_penalty;
-    double ridge_penalty_weight;
+    bool linear_effects_only_in_this_boosting_step{false};
+    double penalty_for_non_linearity{0.0};
+    double penalty_for_interactions{0.0};
+    double ridge_penalty{0.0};
+    double ridge_penalty_weight{0.0};
 
     void find_best_split_point(const PredictorBins &bins, const std::vector<WeightSums> &weight_sums, const std::vector<GradientSums> &gradient_sums,
                                const TrainingCache &cache);
@@ -87,19 +87,26 @@ public:
     double split_point;
     bool direction_right;
     double coefficient;
-    VectorXd coefficient_steps;
+    VectorXd coefficient_steps; // Not used. Kept for compatibility with pickled models.
     double split_point_search_errors_sum;
     double mean_of_values; // Weighted average of the values of this term when the coefficient was estimated
     size_t ineligible_boosting_steps;
     bool can_be_used_as_a_given_term;
     double estimated_term_importance;
+    double min_value_in_training{NAN_DOUBLE}; // NaN means no limit, for example in models saved by earlier versions
+    double max_value_in_training{NAN_DOUBLE};
     std::string predictor_affiliation;
 
     Term(size_t base_term = 0, const std::vector<Term> &given_terms = std::vector<Term>(0), double split_point = NAN_DOUBLE, bool direction_right = false, double coefficient = 0);
     Term(const Term &other);
+    Term(Term &&other) noexcept;
+    Term &operator=(const Term &other) = default;
+    Term &operator=(Term &&other) = default;
     ~Term();
-    VectorXd calculate(const MatrixXd &X);
-    VectorXd calculate_contribution_to_linear_predictor(const MatrixXd &X);
+    VectorXd calculate(const MatrixXd &X, bool cap_to_minmax_in_training = false);
+    VectorXd calculate_contribution_to_linear_predictor(const MatrixXd &X, bool cap_to_minmax_in_training = false);
+    void find_min_and_max_value_in_training(const MatrixXd &X);
+    void cap_values_to_minmax_in_training(VectorXd &values) const;
     static bool equals_not_comparing_given_terms(const Term &p1, const Term &p2);
     static bool equals_given_terms(const Term &p1, const Term &p2);
     void estimate_split_point(const MatrixXd &X, const VectorXd &negative_gradient, const VectorXd &sample_weight, size_t bins, double v,
@@ -132,7 +139,20 @@ Term::Term(const Term &other)
       mean_of_values{other.mean_of_values},
       ineligible_boosting_steps{0}, can_be_used_as_a_given_term{other.can_be_used_as_a_given_term}, monotonic_constraint{other.monotonic_constraint},
       interaction_constraint{other.interaction_constraint}, estimated_term_importance{other.estimated_term_importance},
+      min_value_in_training{other.min_value_in_training}, max_value_in_training{other.max_value_in_training},
       predictor_affiliation{other.predictor_affiliation}
+{
+}
+
+// Unlike when copying, ineligible_boosting_steps is kept, so that a vector of terms can grow without making its terms eligible
+Term::Term(Term &&other) noexcept
+    : monotonic_constraint{other.monotonic_constraint}, interaction_constraint{other.interaction_constraint}, name{std::move(other.name)},
+      base_term{other.base_term}, given_terms{std::move(other.given_terms)}, split_point{other.split_point}, direction_right{other.direction_right},
+      coefficient{other.coefficient}, coefficient_steps{std::move(other.coefficient_steps)},
+      split_point_search_errors_sum{other.split_point_search_errors_sum}, mean_of_values{other.mean_of_values}, ineligible_boosting_steps{other.ineligible_boosting_steps},
+      can_be_used_as_a_given_term{other.can_be_used_as_a_given_term}, estimated_term_importance{other.estimated_term_importance},
+      min_value_in_training{other.min_value_in_training}, max_value_in_training{other.max_value_in_training},
+      predictor_affiliation{std::move(other.predictor_affiliation)}
 {
 }
 
@@ -464,7 +484,7 @@ void Term::mark_rows_where_this_term_is_zero(const MatrixXd &X, std::vector<char
         given_term.mark_rows_where_this_term_is_zero(X, row_is_not_zeroed);
 }
 
-VectorXd Term::calculate(const MatrixXd &X)
+VectorXd Term::calculate(const MatrixXd &X, bool cap_to_minmax_in_training)
 {
     VectorXd values{calculate_without_interactions(X.col(base_term))};
 
@@ -480,7 +500,30 @@ VectorXd Term::calculate(const MatrixXd &X)
                 values[i] = 0;
         }
     }
+    if (cap_to_minmax_in_training)
+        cap_values_to_minmax_in_training(values);
     return values;
+}
+
+void Term::find_min_and_max_value_in_training(const MatrixXd &X)
+{
+    const VectorXd values{calculate(X)};
+    min_value_in_training = values.minCoeff();
+    max_value_in_training = values.maxCoeff();
+}
+
+void Term::cap_values_to_minmax_in_training(VectorXd &values) const
+{
+    const double lowest{min_value_in_training};
+    const double highest{max_value_in_training};
+    double *data{values.data()};
+    const Eigen::Index size{values.size()};
+    // Without branches in order to be fast. Comparisons with NaN are false, so NaN values are kept and NaN limits have no effect.
+    for (Eigen::Index i = 0; i < size; ++i)
+    {
+        const double value{data[i] < lowest ? lowest : data[i]};
+        data[i] = value > highest ? highest : value;
+    }
 }
 
 VectorXd Term::calculate_without_interactions(const Ref<const VectorXd> &x)
@@ -571,11 +614,12 @@ void Term::cleanup_when_this_term_was_added_as_a_given_term()
     coefficient_steps.resize(0);
 }
 
-VectorXd Term::calculate_contribution_to_linear_predictor(const MatrixXd &X)
+VectorXd Term::calculate_contribution_to_linear_predictor(const MatrixXd &X, bool cap_to_minmax_in_training)
 {
-    VectorXd values{calculate(X)};
+    VectorXd values{calculate(X, cap_to_minmax_in_training)};
+    values *= coefficient;
 
-    return values.array() * coefficient;
+    return values;
 }
 
 size_t Term::get_interaction_level()

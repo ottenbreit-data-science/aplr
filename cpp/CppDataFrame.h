@@ -78,8 +78,7 @@ public:
         validate_col_length(data.size());
         auto col = std::make_unique<NumericColumn>();
         col->data = std::move(data);
-        if (num_rows_ == 0 && !col->data.empty())
-            num_rows_ = col->data.size();
+        num_rows_ = col->data.size();
         if (columns_.find(name) == columns_.end())
         {
             column_names_in_order_.push_back(name);
@@ -92,8 +91,7 @@ public:
         validate_col_length(data.size());
         auto col = std::make_unique<StringColumn>();
         col->data = std::move(data);
-        if (num_rows_ == 0 && !col->data.empty())
-            num_rows_ = col->data.size();
+        num_rows_ = col->data.size();
         if (columns_.find(name) == columns_.end())
         {
             column_names_in_order_.push_back(name);
@@ -140,6 +138,22 @@ public:
         }
         auto *col = dynamic_cast<NumericColumn *>(it->second.get());
         return col != nullptr;
+    }
+
+    // Allows the content to be deleted by the first function that has copied it. Reduces memory usage when the content is not needed afterwards.
+    void allow_release_of_data()
+    {
+        release_of_data_is_allowed_ = true;
+    }
+
+    void release_data_if_allowed() const
+    {
+        if (release_of_data_is_allowed_)
+        {
+            columns_.clear();
+            column_names_in_order_.clear();
+            num_rows_ = 0;
+        }
     }
 
     size_t get_num_rows() const
@@ -194,7 +208,7 @@ public:
                 throw std::runtime_error("Cannot convert DataFrame to matrix if it contains non-numeric columns.");
             }
         }
-        return {mat, col_names};
+        return {std::move(mat), col_names};
     }
 
     static CppDataFrame from_matrix(const Eigen::MatrixXd &X, const std::vector<std::string> &X_names = {})
@@ -227,13 +241,15 @@ public:
 public:
     void validate_col_length(size_t len)
     {
-        if (num_rows_ != 0 && len != num_rows_)
+        if (!columns_.empty() && len != num_rows_)
         {
             throw std::runtime_error("All columns in a DataFrame must have the same length.");
         }
     }
 
-    std::map<std::string, std::unique_ptr<ColumnBase>> columns_;
-    std::vector<std::string> column_names_in_order_;
-    size_t num_rows_ = 0;
+    // Mutable because of release_data_if_allowed
+    mutable std::map<std::string, std::unique_ptr<ColumnBase>> columns_;
+    mutable std::vector<std::string> column_names_in_order_;
+    mutable size_t num_rows_ = 0;
+    bool release_of_data_is_allowed_ = false;
 };

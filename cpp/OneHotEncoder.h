@@ -45,9 +45,21 @@ public:
                 row[it->second] = 1;
             }
             // else, it's an unknown category, so the row is all zeros.
-            encoded_data.push_back(row);
+            encoded_data.push_back(std::move(row));
         }
         return encoded_data;
+    }
+
+    // Writes one column for each category directly to the output, which must be column-major and contain only zeros
+    void transform(const std::vector<std::string> &data, double *output) const
+    {
+        for (size_t i = 0; i < data.size(); ++i)
+        {
+            auto it = category_map_.find(data[i]);
+            bool category_is_known{it != category_map_.end() && it->second < categories_.size()};
+            if (category_is_known)
+                output[it->second * data.size() + i] = 1.0;
+        }
     }
 
     const std::vector<std::string> &get_categories() const

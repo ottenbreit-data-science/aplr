@@ -46,7 +46,7 @@ def _dataframe_to_cpp_dataframe(df: pd.DataFrame) -> aplr_cpp.CppDataFrame:
             # Convert numeric columns to std::vector<double>
             # NaNs are preserved and handled in C++
             cpp_df.add_numeric_column(
-                col_name, col.to_numpy(dtype=np.float64, na_value=np.nan)
+                str(col_name), col.to_numpy(dtype=np.float64, na_value=np.nan)
             )
         elif (
             isinstance(col.dtype, pd.CategoricalDtype)
@@ -55,7 +55,9 @@ def _dataframe_to_cpp_dataframe(df: pd.DataFrame) -> aplr_cpp.CppDataFrame:
         ):
             # Convert categorical/object/string columns to std::vector<std::string>
             # Missing values (None, np.nan) are converted to empty strings for C++ handling
-            cpp_df.add_categorical_column(col_name, col.astype(str).fillna("").tolist())
+            cpp_df.add_categorical_column(
+                str(col_name), col.astype(str).fillna("").tolist()
+            )
         else:
             raise TypeError(
                 f"Unsupported column type for column '{col_name}': {col.dtype}"
@@ -75,7 +77,10 @@ def _prepare_input_data(
     """
     if isinstance(X, pd.DataFrame):
         if preprocess:
-            return _dataframe_to_cpp_dataframe(X)
+            cpp_df = _dataframe_to_cpp_dataframe(X)
+            # It is only used once, so its memory can be freed when the data has been preprocessed
+            cpp_df.allow_release_of_data()
+            return cpp_df
         else:
             # Check if all columns are numeric before converting
             if not all(pd.api.types.is_numeric_dtype(X[col]) for col in X.columns):
@@ -108,7 +113,7 @@ class APLRRegressor(RegressorMixin, BaseEstimator):
 
     def __init__(
         self,
-        m: int = 3000,
+        m: int = 10000,
         v: float = 0.5,
         random_state: int = 0,
         loss_function: str = "mse",
@@ -381,41 +386,62 @@ class APLRRegressor(RegressorMixin, BaseEstimator):
         self,
         X: Union[pd.DataFrame, FloatMatrix],
         sample_weight: FloatVector = np.empty(0),
+        cap_predictions_to_minmax_in_training: bool = True,
     ) -> FloatVector:
         X = _prepare_input_data(X, self.preprocess)
-        return self.APLRRegressor.calculate_feature_importance(X, sample_weight)
+        return self.APLRRegressor.calculate_feature_importance(
+            X, sample_weight, cap_predictions_to_minmax_in_training
+        )
 
     def calculate_term_importance(
         self,
         X: Union[pd.DataFrame, FloatMatrix],
         sample_weight: FloatVector = np.empty(0),
+        cap_predictions_to_minmax_in_training: bool = True,
     ) -> FloatVector:
         X = _prepare_input_data(X, self.preprocess)
-        return self.APLRRegressor.calculate_term_importance(X, sample_weight)
+        return self.APLRRegressor.calculate_term_importance(
+            X, sample_weight, cap_predictions_to_minmax_in_training
+        )
 
     def calculate_local_feature_contribution(
-        self, X: Union[pd.DataFrame, FloatMatrix]
+        self,
+        X: Union[pd.DataFrame, FloatMatrix],
+        cap_predictions_to_minmax_in_training: bool = True,
     ) -> FloatMatrix:
         X = _prepare_input_data(X, self.preprocess)
-        return self.APLRRegressor.calculate_local_feature_contribution(X)
+        return self.APLRRegressor.calculate_local_feature_contribution(
+            X, cap_predictions_to_minmax_in_training
+        )
 
     def calculate_local_term_contribution(
-        self, X: Union[pd.DataFrame, FloatMatrix]
+        self,
+        X: Union[pd.DataFrame, FloatMatrix],
+        cap_predictions_to_minmax_in_training: bool = True,
     ) -> FloatMatrix:
         X = _prepare_input_data(X, self.preprocess)
-        return self.APLRRegressor.calculate_local_term_contribution(X)
+        return self.APLRRegressor.calculate_local_term_contribution(
+            X, cap_predictions_to_minmax_in_training
+        )
 
     def calculate_local_contribution_from_selected_terms(
-        self, X: Union[pd.DataFrame, FloatMatrix], predictor_indexes: List[int]
+        self,
+        X: Union[pd.DataFrame, FloatMatrix],
+        predictor_indexes: List[int],
+        cap_predictions_to_minmax_in_training: bool = True,
     ) -> FloatVector:
         X = _prepare_input_data(X, self.preprocess)
         return self.APLRRegressor.calculate_local_contribution_from_selected_terms(
-            X, predictor_indexes
+            X, predictor_indexes, cap_predictions_to_minmax_in_training
         )
 
-    def calculate_terms(self, X: Union[pd.DataFrame, FloatMatrix]) -> FloatMatrix:
+    def calculate_terms(
+        self,
+        X: Union[pd.DataFrame, FloatMatrix],
+        cap_predictions_to_minmax_in_training: bool = True,
+    ) -> FloatMatrix:
         X = _prepare_input_data(X, self.preprocess)
-        return self.APLRRegressor.calculate_terms(X)
+        return self.APLRRegressor.calculate_terms(X, cap_predictions_to_minmax_in_training)
 
     def get_term_names(self) -> List[str]:
         return self.APLRRegressor.get_term_names()
@@ -456,17 +482,27 @@ class APLRRegressor(RegressorMixin, BaseEstimator):
     def get_validation_tuning_metric(self) -> str:
         return self.APLRRegressor.get_validation_tuning_metric()
 
-    def get_main_effect_shape(self, predictor_index: int) -> Dict[float, float]:
-        return self.APLRRegressor.get_main_effect_shape(predictor_index)
+    def get_main_effect_shape(
+        self,
+        predictor_index: int,
+        cap_predictions_to_minmax_in_training: bool = True,
+    ) -> Dict[float, float]:
+        return self.APLRRegressor.get_main_effect_shape(
+            predictor_index, cap_predictions_to_minmax_in_training
+        )
 
     def get_unique_term_affiliation_shape(
         self,
         unique_term_affiliation: str,
         max_rows_before_sampling: int = 500000,
         additional_points: int = 250,
+        cap_predictions_to_minmax_in_training: bool = True,
     ) -> FloatMatrix:
         return self.APLRRegressor.get_unique_term_affiliation_shape(
-            unique_term_affiliation, max_rows_before_sampling, additional_points
+            unique_term_affiliation,
+            max_rows_before_sampling,
+            additional_points,
+            cap_predictions_to_minmax_in_training,
         )
 
     def get_cv_error(self) -> float:
@@ -528,6 +564,7 @@ class APLRRegressor(RegressorMixin, BaseEstimator):
         plot: bool = True,
         save: bool = False,
         path: str = "",
+        cap_predictions_to_minmax_in_training: bool = True,
     ):
         """
         Plots or saves the shape of a given unique term affiliation.
@@ -539,6 +576,7 @@ class APLRRegressor(RegressorMixin, BaseEstimator):
         :param plot: If True, displays the plot.
         :param save: If True, saves the plot to a file.
         :param path: The file path to save the plot. If empty and save is True, a default path will be used.
+        :param cap_predictions_to_minmax_in_training: If True, the values of each term are capped as in predict.
         """
         try:
             import matplotlib.pyplot as plt
@@ -559,7 +597,9 @@ class APLRRegressor(RegressorMixin, BaseEstimator):
         )
         predictor_indexes_used = predictors_in_each_affiliation[affiliation_index]
 
-        shape = self.get_unique_term_affiliation_shape(affiliation)
+        shape = self.get_unique_term_affiliation_shape(
+            affiliation, cap_predictions_to_minmax_in_training=cap_predictions_to_minmax_in_training
+        )
         if shape.shape[0] == 0:
             print(f"No shape data available for affiliation '{affiliation}'.")
             return
@@ -733,7 +773,7 @@ class APLRClassifier(ClassifierMixin, BaseEstimator):
 
     def __init__(
         self,
-        m: int = 3000,
+        m: int = 10000,
         v: float = 0.5,
         random_state: int = 0,
         n_jobs: int = 0,
@@ -880,7 +920,7 @@ class APLRClassifier(ClassifierMixin, BaseEstimator):
     def predict_class_probabilities(
         self,
         X: Union[pd.DataFrame, FloatMatrix],
-        cap_predictions_to_minmax_in_training: bool = False,
+        cap_predictions_to_minmax_in_training: bool = True,
     ) -> FloatMatrix:
         X = _prepare_input_data(X, self.preprocess)
 
@@ -891,17 +931,21 @@ class APLRClassifier(ClassifierMixin, BaseEstimator):
     def predict(
         self,
         X: Union[pd.DataFrame, FloatMatrix],
-        cap_predictions_to_minmax_in_training: bool = False,
+        cap_predictions_to_minmax_in_training: bool = True,
     ) -> List[str]:
         X = _prepare_input_data(X, self.preprocess)
 
         return self.APLRClassifier.predict(X, cap_predictions_to_minmax_in_training)
 
     def calculate_local_feature_contribution(
-        self, X: Union[pd.DataFrame, FloatMatrix]
+        self,
+        X: Union[pd.DataFrame, FloatMatrix],
+        cap_predictions_to_minmax_in_training: bool = True,
     ) -> FloatMatrix:
         X = _prepare_input_data(X, self.preprocess)
-        return self.APLRClassifier.calculate_local_feature_contribution(X)
+        return self.APLRClassifier.calculate_local_feature_contribution(
+            X, cap_predictions_to_minmax_in_training
+        )
 
     def get_categories(self) -> List[str]:
         return self.APLRClassifier.get_categories()
@@ -1019,7 +1063,7 @@ class APLRTuner:
     def __init__(
         self,
         parameters: Dict[str, List[Any]] = {
-            "m": [3000],
+            "m": [10000],
             "v": [0.5],
             "max_interaction_level": [1],
             "penalty_for_interactions": [0.0, 0.5, 1.0],
@@ -1050,6 +1094,7 @@ class APLRTuner:
 
     def fit(self, X: Union[pd.DataFrame, FloatMatrix], y: FloatVector, **kwargs):
         self.cv_results: List[Dict[str, Any]] = []
+        self.best_model = None
         best_validation_result = np.inf
 
         if self.sequential_tuning:
@@ -1081,7 +1126,7 @@ class APLRTuner:
                         self.cv_results.append(cv_results_for_this_model)
                         results_cache[params_hash] = error
 
-                        if error < best_validation_result:
+                        if self.best_model is None or error < best_validation_result:
                             best_validation_result = error
                             self.best_model = model
 
@@ -1101,7 +1146,10 @@ class APLRTuner:
                 cv_results_for_this_model = model.get_params()
                 cv_results_for_this_model["cv_error"] = cv_error_for_this_model
                 self.cv_results.append(cv_results_for_this_model)
-                if cv_error_for_this_model < best_validation_result:
+                if (
+                    self.best_model is None
+                    or cv_error_for_this_model < best_validation_result
+                ):
                     best_validation_result = cv_error_for_this_model
                     self.best_model = model
         self.cv_results = sorted(self.cv_results, key=lambda x: x["cv_error"])

@@ -16,15 +16,21 @@ public:
 
     void fit(const std::vector<T> &data, const std::vector<double> &sample_weight)
     {
-        if (data.size() != sample_weight.size())
+        fit(data.data(), data.size(), sample_weight);
+    }
+
+    void fit(const T *data, size_t size, const std::vector<double> &sample_weight)
+    {
+        if (size != sample_weight.size())
         {
             throw std::runtime_error("Data and sample_weight must have the same size.");
         }
 
         had_nans_in_fit_ = false;
+        median_ = static_cast<T>(NAN_DOUBLE);
         std::vector<std::pair<T, double>> weighted_values;
-        weighted_values.reserve(data.size());
-        for (size_t i = 0; i < data.size(); ++i)
+        weighted_values.reserve(size);
+        for (size_t i = 0; i < size; ++i)
         {
             if (std::isnan(data[i]))
                 had_nans_in_fit_ = true;
@@ -143,6 +149,18 @@ public:
             }
         }
         return std::make_pair(transformed_data, indicator_col);
+    }
+
+    // Writes directly to the output. The indicator is only written if there were missing values in fit.
+    void transform(const T *data, size_t size, double *output, double *is_missing) const
+    {
+        for (size_t i = 0; i < size; ++i)
+            output[i] = std::isnan(data[i]) ? median_ : data[i];
+        if (had_nans_in_fit_)
+        {
+            for (size_t i = 0; i < size; ++i)
+                is_missing[i] = std::isnan(data[i]) ? 1.0 : 0.0;
+        }
     }
 
     T get_median() const

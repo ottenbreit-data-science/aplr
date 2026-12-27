@@ -1,10 +1,10 @@
 # APLRRegressor
 
-## class aplr.APLRRegressor(m:int = 3000, v:float = 0.5, random_state:int = 0, loss_function:str = "mse", link_function:str = "identity", n_jobs:int = 0, cv_folds:int = 5, bins:int = 300, max_interaction_level:int = 1, max_interactions:int = 100000, min_observations_in_split:float = 0.3, ineligible_boosting_steps_added:int = 15, max_eligible_terms:int = 7, verbosity:int = 0, dispersion_parameter:float = 1.5, validation_tuning_metric:str = "default", quantile:float = 0.5, calculate_custom_validation_error_function:Optional[Callable[[FloatVector, FloatVector, FloatVector, FloatVector, FloatMatrix], float]] = None, calculate_custom_loss_function:Optional[Callable[[FloatVector, FloatVector, FloatVector, FloatVector, FloatMatrix], float]] = None, calculate_custom_negative_gradient_function:Optional[Callable[[FloatVector, FloatVector, FloatVector, FloatMatrix],FloatVector]] = None, calculate_custom_transform_linear_predictor_to_predictions_function:Optional[Callable[[FloatVector], FloatVector]] = None, calculate_custom_differentiate_predictions_wrt_linear_predictor_function:Optional[Callable[[FloatVector], FloatVector]] = None, boosting_steps_before_interactions_are_allowed:int = 0, monotonic_constraints_ignore_interactions:bool = False, group_mse_by_prediction_bins:int = 10, group_mse_cycle_min_obs_in_bin:int = 30, early_stopping_rounds:int = 200, num_first_steps_with_linear_effects_only:int = 0, penalty_for_non_linearity:float = 0.0, penalty_for_interactions:float = 0.5, max_terms:int = 0, ridge_penalty: float = 0.0001, mean_bias_correction:bool = False, faster_convergence:bool = False, preprocess:bool = True, validation_ratio:float = np.nan, calculate_custom_hessian_function:Optional[Callable[[FloatVector, FloatVector, FloatVector, FloatMatrix],FloatVector]] = None, calculate_custom_differentiate2_predictions_wrt_linear_predictor_function:Optional[Callable[[FloatVector], FloatVector]] = None, time_limit:float = np.nan)
+## class aplr.APLRRegressor(m:int = 10000, v:float = 0.5, random_state:int = 0, loss_function:str = "mse", link_function:str = "identity", n_jobs:int = 0, cv_folds:int = 5, bins:int = 300, max_interaction_level:int = 1, max_interactions:int = 100000, min_observations_in_split:float = 0.3, ineligible_boosting_steps_added:int = 15, max_eligible_terms:int = 7, verbosity:int = 0, dispersion_parameter:float = 1.5, validation_tuning_metric:str = "default", quantile:float = 0.5, calculate_custom_validation_error_function:Optional[Callable[[FloatVector, FloatVector, FloatVector, FloatVector, FloatMatrix], float]] = None, calculate_custom_loss_function:Optional[Callable[[FloatVector, FloatVector, FloatVector, FloatVector, FloatMatrix], float]] = None, calculate_custom_negative_gradient_function:Optional[Callable[[FloatVector, FloatVector, FloatVector, FloatMatrix],FloatVector]] = None, calculate_custom_transform_linear_predictor_to_predictions_function:Optional[Callable[[FloatVector], FloatVector]] = None, calculate_custom_differentiate_predictions_wrt_linear_predictor_function:Optional[Callable[[FloatVector], FloatVector]] = None, boosting_steps_before_interactions_are_allowed:int = 0, monotonic_constraints_ignore_interactions:bool = False, group_mse_by_prediction_bins:int = 10, group_mse_cycle_min_obs_in_bin:int = 30, early_stopping_rounds:int = 200, num_first_steps_with_linear_effects_only:int = 0, penalty_for_non_linearity:float = 0.0, penalty_for_interactions:float = 0.5, max_terms:int = 0, ridge_penalty: float = 0.0001, mean_bias_correction:bool = False, faster_convergence:bool = False, preprocess:bool = True, validation_ratio:float = np.nan, calculate_custom_hessian_function:Optional[Callable[[FloatVector, FloatVector, FloatVector, FloatMatrix],FloatVector]] = None, calculate_custom_differentiate2_predictions_wrt_linear_predictor_function:Optional[Callable[[FloatVector], FloatVector]] = None, time_limit:float = np.nan)
 
 ### Constructor parameters
 
-#### m (default = 3000)
+#### m (default = 10000)
 The maximum number of boosting steps. If validation error does not flatten out at the end of the ***m***th boosting step, then try increasing it (or alternatively increase the learning rate).
 
 #### v (default = 0.5)
@@ -224,7 +224,7 @@ An optional list of floats specifying the minimum effective number of observatio
 A numpy matrix or pandas DataFrame with predictor values.
 
 #### cap_predictions_to_minmax_in_training
-If ***True*** then predictions are capped so that they are not less than the minimum and not greater than the maximum prediction or response in the training dataset. This is recommended especially if ***max_interaction_level*** is high. However, if you need the model to extrapolate then set this parameter to ***False***.
+If ***True*** then the model does not extrapolate beyond the training dataset. First, the values of each term in the model are capped so that they are not less than the minimum and not greater than the maximum value of that term in the training dataset. For a main effect this means that the effect is constant outside the range of the predictor in the training dataset. Then predictions are capped so that they are not less than the minimum and not greater than the maximum prediction or response in the training dataset. This is recommended especially if ***max_interaction_level*** is high. However, if you need the model to extrapolate, for example when a predictor is a year and predictions are made for future years, then set this parameter to ***False***. For models that were saved by a version earlier than 10.29.0, only predictions are capped until the model has been trained again.
 
 
 ## Method: set_term_names(X_names:List[str])
@@ -237,7 +237,7 @@ If ***True*** then predictions are capped so that they are not less than the min
 A list of strings containing names for each predictor in the ***X*** matrix that the model was trained on.
 
 
-## Method: calculate_feature_importance(X:Union[pd.DataFrame, FloatMatrix], sample_weight:FloatVector = np.empty(0))
+## Method: calculate_feature_importance(X:Union[pd.DataFrame, FloatMatrix], sample_weight:FloatVector = np.empty(0), cap_predictions_to_minmax_in_training:bool = True)
 
 ***Returns a numpy matrix containing estimated feature importance in X for each predictor.***
 
@@ -246,8 +246,11 @@ A list of strings containing names for each predictor in the ***X*** matrix that
 #### X
 A numpy matrix or pandas DataFrame with predictor values.
 
+#### cap_predictions_to_minmax_in_training
+If ***True*** then the values of each term are capped as in ***predict***, so that the output is consistent with predictions. Use the same value as in ***predict***. Note that ***predict*** also caps the final predictions, which is not reflected here.
 
-## Method: calculate_term_importance(X:Union[pd.DataFrame, FloatMatrix], sample_weight:FloatVector = np.empty(0))
+
+## Method: calculate_term_importance(X:Union[pd.DataFrame, FloatMatrix], sample_weight:FloatVector = np.empty(0), cap_predictions_to_minmax_in_training:bool = True)
 
 ***Returns a numpy matrix containing estimated term importance in X for each term in the model.***
 
@@ -256,8 +259,11 @@ A numpy matrix or pandas DataFrame with predictor values.
 #### X
 A numpy matrix or pandas DataFrame with predictor values.
 
+#### cap_predictions_to_minmax_in_training
+If ***True*** then the values of each term are capped as in ***predict***, so that the output is consistent with predictions. Use the same value as in ***predict***. Note that ***predict*** also caps the final predictions, which is not reflected here.
 
-## Method: calculate_local_feature_contribution(X:Union[pd.DataFrame, FloatMatrix])
+
+## Method: calculate_local_feature_contribution(X:Union[pd.DataFrame, FloatMatrix], cap_predictions_to_minmax_in_training:bool = True)
 
 ***Returns a numpy matrix containing feature contribution to the linear predictor in X for each predictor.***
 
@@ -266,8 +272,11 @@ A numpy matrix or pandas DataFrame with predictor values.
 #### X
 A numpy matrix or pandas DataFrame with predictor values.
 
+#### cap_predictions_to_minmax_in_training
+If ***True*** then the values of each term are capped as in ***predict***, so that the output is consistent with predictions. Use the same value as in ***predict***. Note that ***predict*** also caps the final predictions, which is not reflected here.
 
-## Method: calculate_local_term_contribution(X:Union[pd.DataFrame, FloatMatrix])
+
+## Method: calculate_local_term_contribution(X:Union[pd.DataFrame, FloatMatrix], cap_predictions_to_minmax_in_training:bool = True)
 
 ***Returns a numpy matrix containing term contribution to the linear predictor in X for each term in the model.***
 
@@ -276,8 +285,11 @@ A numpy matrix or pandas DataFrame with predictor values.
 #### X
 A numpy matrix or pandas DataFrame with predictor values.
 
+#### cap_predictions_to_minmax_in_training
+If ***True*** then the values of each term are capped as in ***predict***, so that the output is consistent with predictions. Use the same value as in ***predict***. Note that ***predict*** also caps the final predictions, which is not reflected here.
 
-## Method: calculate_local_contribution_from_selected_terms(X:Union[pd.DataFrame, FloatMatrix], predictor_indexes:List[int])
+
+## Method: calculate_local_contribution_from_selected_terms(X:Union[pd.DataFrame, FloatMatrix], predictor_indexes:List[int], cap_predictions_to_minmax_in_training:bool = True)
 
 ***Returns a numpy vector containing the contribution to the linear predictor from an user specified combination of interacting predictors for each observation in X. This makes it easier to interpret interactions (or main effects if just one predictor is specified), for example by plotting predictor values against the term contribution.***
 
@@ -289,8 +301,11 @@ A numpy matrix or pandas DataFrame with predictor values.
 #### predictor_indexes
 A list of integers specifying the indexes of predictors in X to use. For example, [1, 3] means the second and fourth predictors in X.
 
+#### cap_predictions_to_minmax_in_training
+If ***True*** then the values of each term are capped as in ***predict***, so that the output is consistent with predictions. Use the same value as in ***predict***. Note that ***predict*** also caps the final predictions, which is not reflected here.
 
-## Method: calculate_terms(X:Union[pd.DataFrame, FloatMatrix])
+
+## Method: calculate_terms(X:Union[pd.DataFrame, FloatMatrix], cap_predictions_to_minmax_in_training:bool = True)
 
 ***Returns a numpy matrix containing values of model terms calculated on X.***
 
@@ -298,6 +313,9 @@ A list of integers specifying the indexes of predictors in X to use. For example
 
 #### X
 A numpy matrix or pandas DataFrame with predictor values.
+
+#### cap_predictions_to_minmax_in_training
+If ***True*** then the values of each term are capped as in ***predict***, so that the output is consistent with predictions. Use the same value as in ***predict***. Note that ***predict*** also caps the final predictions, which is not reflected here.
 
 
 ## Method: get_term_names()
@@ -365,7 +383,7 @@ A numpy matrix or pandas DataFrame with predictor values.
 ***Returns the validation_tuning_metric used.*** 
 
 
-## Method: get_main_effect_shape(predictor_index:int)
+## Method: get_main_effect_shape(predictor_index:int, cap_predictions_to_minmax_in_training:bool = True)
 
 ***For the predictor in X specified by predictor_index, get_main_effect_shape returns a dictionary with keys equal to predictor values and values equal to the corresponding contribution to the linear predictor (interactions with other predictors are ignored). This method makes it easier to interpret main effects, for example by visualizing the output in a line plot.***
 
@@ -374,8 +392,11 @@ A numpy matrix or pandas DataFrame with predictor values.
 #### predictor_index
 The index of the predictor. So if ***predictor_index*** is ***1*** then the second predictor in ***X*** is used.
 
+#### cap_predictions_to_minmax_in_training
+If ***True*** then the values of each term are capped as in ***predict***, so that the shape is consistent with predictions. This has practically no effect on main effects, because their shapes only cover the range of the predictor in the training dataset. Use the same value as in ***predict***. Note that ***predict*** also caps the final predictions, which is not reflected here.
 
-## Method: get_unique_term_affiliation_shape(unique_term_affiliation:str, max_rows_before_sampling:int = 500000, additional_points: int = 250)
+
+## Method: get_unique_term_affiliation_shape(unique_term_affiliation:str, max_rows_before_sampling:int = 500000, additional_points: int = 250, cap_predictions_to_minmax_in_training:bool = True)
 
 ***Returns a matrix containing one column for each predictor used in the unique term affiliation, in addition to one column for the contribution to the linear predictor. For main effects or two-way interactions this can be visualized in for example line plots and surface plots respectively. See this [example](https://github.com/ottenbreit-data-science/aplr/blob/main/examples/train_aplr_regression.py).***
 
@@ -389,6 +410,9 @@ Prevents the output from having significantly more than ***max_rows_before_sampl
 
 #### additional_points
 Used for two-way or higher-order interactions. Specifies the number of evenly spaced points to add to the output - on top of split points for each predictor and nearby points - before any random sampling is applied. Valid values are zero or greater. This helps generate enough points to visualize the interaction effect smoothly and avoid artifacts from sparse data. If set to 0 then no points are added. A default of 250 is typically sufficient for most use cases, but this may be too high if the number of points is already high enough without added points or if the interaction order is high.
+
+#### cap_predictions_to_minmax_in_training
+If ***True*** then the values of each term are capped as in ***predict***, so that the shape is consistent with predictions. This matters for combinations of predictor values that are not in the training dataset. Use the same value as in ***predict***. Note that ***predict*** also caps the final predictions, which is not reflected here.
 
 
 ## Method: get_cv_error()
@@ -444,7 +468,7 @@ An integer specifying the index of the fold.
 #### value
 A float representing the new intercept.
 
-## Method: plot_affiliation_shape(affiliation:str, plot:bool = True, save:bool = False, path:str = "")
+## Method: plot_affiliation_shape(affiliation:str, plot:bool = True, save:bool = False, path:str = "", cap_predictions_to_minmax_in_training:bool = True)
 
 ***Plots or saves the shape of a given unique term affiliation. For main effects, it produces a line plot. For two-way interactions, it produces a heatmap. Plotting for higher-order interactions is not supported. This method provides a convenient way to visualize model components.***
 
@@ -461,6 +485,9 @@ If True, saves the plot to a file.
 
 #### path (default = "")
 The file path to save the plot. If empty and save is True, a default path will be used, for example "shape_of_my_predictor.png".
+
+#### cap_predictions_to_minmax_in_training (default = True)
+If True, the values of each term are capped as in ***predict***, so that the plot is consistent with predictions. Use the same value as in ***predict***. See ***get_unique_term_affiliation_shape*** for details.
 
 
 ## Method: remove_provided_custom_functions()

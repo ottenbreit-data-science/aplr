@@ -159,7 +159,8 @@ GroupData calculate_group_errors_and_count(const VectorXd &y, const VectorXd &pr
 
     for (int unique_group_value : unique_groups)
     {
-        group_data.error[unique_group_value] = group_data.error[unique_group_value] / group_data.count[unique_group_value];
+        bool group_has_weight{group_data.count[unique_group_value] > 0.0};
+        group_data.error[unique_group_value] = group_has_weight ? group_data.error[unique_group_value] / group_data.count[unique_group_value] : 0.0;
     }
 
     return group_data;
@@ -383,17 +384,27 @@ VectorXd transform_linear_predictor_to_predictions(const VectorXd &linear_predic
     }
     else if (link_function == "custom_function")
     {
+        VectorXd predictions;
         try
         {
-            return calculate_custom_transform_linear_predictor_to_predictions_function(linear_predictor);
+            predictions = calculate_custom_transform_linear_predictor_to_predictions_function(linear_predictor);
         }
         catch (const std::exception &e)
         {
             std::string error_msg{"Error when executing calculate_custom_transform_linear_predictor_to_predictions_function: " + static_cast<std::string>(e.what())};
             throw std::runtime_error(error_msg);
         }
+        if (predictions.size() != linear_predictor.size())
+            throw std::runtime_error("calculate_custom_transform_linear_predictor_to_predictions_function must return " + std::to_string(linear_predictor.size()) + " values, but it returned " + std::to_string(predictions.size()) + ".");
+        return predictions;
     }
     return VectorXd(0);
+}
+
+// Sorting is undefined for nan values because comparisons with them are always false
+double replace_nan_with_infinity(double value)
+{
+    return std::isnan(value) ? std::numeric_limits<double>::infinity() : value;
 }
 
 VectorXi sort_indexes_ascending(const Ref<const VectorXd> &sort_based_on_me)
@@ -407,7 +418,7 @@ VectorXi sort_indexes_ascending(const Ref<const VectorXd> &sort_based_on_me)
     // Sorting values together with indexes is faster than looking up values by index in the comparisons
     std::vector<ValueAndIndex> values_and_indexes(sort_based_on_me.size());
     for (size_t i = 0; i < values_and_indexes.size(); ++i)
-        values_and_indexes[i] = {sort_based_on_me[i], static_cast<int>(i)};
+        values_and_indexes[i] = {replace_nan_with_infinity(sort_based_on_me[i]), static_cast<int>(i)};
 
     std::sort(values_and_indexes.begin(), values_and_indexes.end(), [](const ValueAndIndex &a, const ValueAndIndex &b)
               { return a.value < b.value; });
@@ -552,10 +563,22 @@ double calculate_gini(const VectorXd &y_true, const VectorXd &y_pred, const Vect
     VectorXd normalized_cumsum_weights{VectorXd::Constant(normalized_cumsum_vector_rows, 0.0)};
     for (Eigen::Index i = 1; i < normalized_cumsum_vector_rows; ++i)
     {
-        normalized_cumsum_y_true[i] += normalized_cumsum_y_true[i - 1] + y_true[y_pred_sorted_index[i - 1]];
+        normalized_cumsum_y_true[i] += normalized_cumsum_y_true[i - 1] + y_true[y_pred_sorted_index[i - 1]] * weights_used[y_pred_sorted_index[i - 1]];
         normalized_cumsum_weights[i] += normalized_cumsum_weights[i - 1] + weights_used[y_pred_sorted_index[i - 1]];
     }
-    normalized_cumsum_y_true /= y_true.sum();
+    // The order of observations with equal predictions is arbitrary, so within such a group both cumulative sums increase proportionally
+    for (Eigen::Index start = 0; start < y_true.size();)
+    {
+        Eigen::Index end{start + 1};
+        while (end < y_true.size() && y_pred[y_pred_sorted_index[end]] == y_pred[y_pred_sorted_index[start]])
+            ++end;
+        const double increase_in_y_true{normalized_cumsum_y_true[end] - normalized_cumsum_y_true[start]};
+        const double increase_in_weights{normalized_cumsum_weights[end] - normalized_cumsum_weights[start]};
+        for (Eigen::Index i = start + 1; i < end && increase_in_weights > 0.0; ++i)
+            normalized_cumsum_y_true[i] = normalized_cumsum_y_true[start] + increase_in_y_true * (normalized_cumsum_weights[i] - normalized_cumsum_weights[start]) / increase_in_weights;
+        start = end;
+    }
+    normalized_cumsum_y_true /= y_true.dot(weights_used);
     normalized_cumsum_weights /= weights_used.sum();
 
     double gini{1.0 - 2 * trapezoidal_integration(normalized_cumsum_y_true, normalized_cumsum_weights)};
@@ -671,7 +694,7 @@ double calculate_quantile(const VectorXd &vector, double quantile, const VectorX
     std::vector<std::pair<double, double>> weighted_values(n);
     for (Eigen::Index i = 0; i < n; ++i)
     {
-        weighted_values[i] = {vector[i], sample_weight_used[i]};
+        weighted_values[i] = {replace_nan_with_infinity(vector[i]), sample_weight_used[i]};
     }
 
     std::sort(weighted_values.begin(), weighted_values.end(),

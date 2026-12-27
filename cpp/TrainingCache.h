@@ -134,7 +134,7 @@ public:
         if (!entry->rows)
         {
             entry->rows = std::make_shared<const GivenTermRows>(calculate());
-            account_for_memory(rows_entries, given_terms_key, entry, entry->rows->size() * sizeof(int));
+            account_for_memory(rows_entries, given_terms_key, entry, entry->rows->capacity() * sizeof(int));
         }
         return entry->rows;
     }
@@ -173,6 +173,7 @@ public:
 
 private:
     static constexpr size_t MIN_BYTES{static_cast<size_t>(64) * 1024 * 1024};
+    static constexpr size_t BYTES_OF_OVERHEAD_PER_ENTRY{256}; // Approximately, for the map node, key, mutex, pointers and counters
 
     struct Predictor
     {
@@ -263,11 +264,14 @@ private:
     template <typename Entry>
     void account_for_memory(std::map<Key, std::shared_ptr<Entry>> &entries, const Key &key, const std::shared_ptr<Entry> &entry, size_t bytes)
     {
+        bytes += key.size() * sizeof(Key::value_type) + BYTES_OF_OVERHEAD_PER_ENTRY;
         std::lock_guard<std::mutex> lock(mutex);
         if (bytes_used + bytes > max_bytes)
         {
             memory_was_insufficient = true;
-            entries.erase(key);
+            auto it = entries.find(key);
+            if (it != entries.end() && it->second == entry)
+                entries.erase(it);
             return;
         }
         entry->bytes = bytes;

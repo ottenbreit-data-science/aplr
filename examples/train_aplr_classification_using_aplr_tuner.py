@@ -28,7 +28,7 @@ predicted = "predicted"
 
 # Training model
 parameters = {
-    "m": [3000],
+    "m": [10000],
     "v": [0.5],
     "max_interaction_level": [1],
     "penalty_for_interactions": [0.0, 0.5, 1.0],

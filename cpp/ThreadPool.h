@@ -12,12 +12,17 @@ class ThreadPool
 {
 public:
     ThreadPool(size_t);
+    ThreadPool(const ThreadPool &) = delete;
+    ThreadPool &operator=(const ThreadPool &) = delete;
     template <class F, class... Args>
     auto enqueue(F &&f, Args &&...args)
         -> std::future<typename std::result_of<F(Args...)>::type>;
     ~ThreadPool();
 
 private:
+    void launch_workers(size_t threads);
+    void stop_workers();
+
     // need to keep track of threads so we can join them
     std::vector<std::thread> workers;
     // the task queue
@@ -33,6 +38,21 @@ private:
 inline ThreadPool::ThreadPool(size_t threads)
     : stop(false)
 {
+    try
+    {
+        launch_workers(threads);
+    }
+    catch (...)
+    {
+        // The destructor is not called when the constructor throws, and destroying a running thread terminates the program
+        stop_workers();
+        throw;
+    }
+}
+
+inline void ThreadPool::launch_workers(size_t threads)
+{
+    workers.reserve(threads);
     for (size_t i = 0; i < threads; ++i)
         workers.emplace_back(
             [this]
@@ -84,6 +104,11 @@ auto ThreadPool::enqueue(F &&f, Args &&...args)
 
 // the destructor joins all threads
 inline ThreadPool::~ThreadPool()
+{
+    stop_workers();
+}
+
+inline void ThreadPool::stop_workers()
 {
     {
         std::unique_lock<std::mutex> lock(queue_mutex);

@@ -1,10 +1,10 @@
 # APLRClassifier
 
-## class aplr.APLRClassifier(m:int = 3000, v:float = 0.5, random_state:int = 0, n_jobs:int = 0, cv_folds:int = 5, bins:int = 300, verbosity:int = 0, max_interaction_level:int = 1, max_interactions:int = 100000, min_observations_in_split:float = 0.3, ineligible_boosting_steps_added:int = 15, max_eligible_terms:int = 7, boosting_steps_before_interactions_are_allowed: int = 0, monotonic_constraints_ignore_interactions: bool = False, early_stopping_rounds: int = 200, num_first_steps_with_linear_effects_only: int = 0, penalty_for_non_linearity: float = 0.0, penalty_for_interactions: float = 0.5, max_terms: int = 0, ridge_penalty: float = 0.0001, preprocess:bool = True, validation_ratio:float = np.nan, time_limit:float = np.nan)
+## class aplr.APLRClassifier(m:int = 10000, v:float = 0.5, random_state:int = 0, n_jobs:int = 0, cv_folds:int = 5, bins:int = 300, verbosity:int = 0, max_interaction_level:int = 1, max_interactions:int = 100000, min_observations_in_split:float = 0.3, ineligible_boosting_steps_added:int = 15, max_eligible_terms:int = 7, boosting_steps_before_interactions_are_allowed: int = 0, monotonic_constraints_ignore_interactions: bool = False, early_stopping_rounds: int = 200, num_first_steps_with_linear_effects_only: int = 0, penalty_for_non_linearity: float = 0.0, penalty_for_interactions: float = 0.5, max_terms: int = 0, ridge_penalty: float = 0.0001, preprocess:bool = True, validation_ratio:float = np.nan, time_limit:float = np.nan)
 
 ### Constructor parameters
 
-#### m (default = 3000)
+#### m (default = 10000)
 The maximum number of boosting steps. If validation error does not flatten out at the end of the ***m***th boosting step, then try increasing it (or alternatively increase the learning rate).
 
 #### v (default = 0.5)
@@ -115,7 +115,7 @@ An optional list of floats specifying interaction penalties for each predictor. 
 An optional list of floats specifying the minimum effective number of observations in a split for each predictor. If provided then this supercedes ***min_observations_in_split***. Values below 1.0 are interpreted as a power of the total number of training observations. For example, with 10,000 training observations, a value of `0.5` results in a minimum of `ceil(10000**0.5) = 100` observations.
 
 
-## Method: predict_class_probabilities(X:Union[pd.DataFrame, FloatMatrix], cap_predictions_to_minmax_in_training:bool = False)
+## Method: predict_class_probabilities(X:Union[pd.DataFrame, FloatMatrix], cap_predictions_to_minmax_in_training:bool = True)
 
 ***Returns a numpy matrix containing predictions of the data in X. Requires that the model has been fitted with the fit method.***
 
@@ -125,10 +125,10 @@ An optional list of floats specifying the minimum effective number of observatio
 A numpy matrix or pandas DataFrame with predictor values.
 
 #### cap_predictions_to_minmax_in_training
-If ***True*** then for each underlying logit model the predictions are capped so that they are not less than the minimum and not greater than the maximum prediction or response in the training dataset.
+If ***True*** then the underlying logit models do not extrapolate beyond the training dataset. First, the values of each term are capped so that they are not less than the minimum and not greater than the maximum value of that term in the training dataset. Then the predictions from each logit model are capped so that they are not less than the minimum and not greater than the maximum prediction or response in the training dataset. If you need the model to extrapolate then set this parameter to ***False***. For models that were saved by a version earlier than 10.29.0, only the predictions from each logit model are capped until the model has been trained again.
 
 
-## Method: predict(X:Union[pd.DataFrame, FloatMatrix], cap_predictions_to_minmax_in_training:bool = False)
+## Method: predict(X:Union[pd.DataFrame, FloatMatrix], cap_predictions_to_minmax_in_training:bool = True)
 
 ***Returns a list of strings containing predictions of the data in X. An observation is classified to the category with the highest predicted class probability. Requires that the model has been fitted with the fit method.***
 
@@ -136,7 +136,7 @@ If ***True*** then for each underlying logit model the predictions are capped so
 Parameters are the same as in ***predict_class_probabilities()***.
 
 
-## Method: calculate_local_feature_contribution(X:Union[pd.DataFrame, FloatMatrix])
+## Method: calculate_local_feature_contribution(X:Union[pd.DataFrame, FloatMatrix], cap_predictions_to_minmax_in_training:bool = True)
 
 ***Returns a numpy matrix containing feature contribution to the linear predictor in X for each predictor. For each prediction this method uses calculate_local_feature_contribution() in the logit APLRRegressor model for the category that corresponds to the prediction. Example: If a prediction is "myclass" then the method uses calculate_local_feature_contribution() in the logit model that predicts whether an observation belongs to class "myclass" or not.***
 
@@ -144,6 +144,9 @@ Parameters are the same as in ***predict_class_probabilities()***.
 
 #### X
 A numpy matrix or pandas DataFrame with predictor values.
+
+#### cap_predictions_to_minmax_in_training
+If ***True*** then the values of each term are capped as in ***predict***, so that the output is consistent with predictions. Use the same value as in ***predict***. Note that ***predict*** also caps the final predictions from each logit model, which is not reflected here.
 
 
 ## Method: get_categories()
