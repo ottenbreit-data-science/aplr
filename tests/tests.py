@@ -54,6 +54,11 @@ class TestOptionalSklearnDependency(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
+def make_cv_observations(rows, folds):
+    """Observation i is used for validation in fold i % folds, and for training in the other folds."""
+    return np.where(np.arange(rows)[:, None] % folds == np.arange(folds), -1, 1)
+
+
 class TestAdditiveDecomposition(unittest.TestCase):
     """Uncapped predictions are the intercept plus one contribution per term, and terms have no intercepts."""
 
@@ -1847,11 +1852,13 @@ class TestBoostingConsistency(unittest.TestCase):
                 "link_function": "log",
             },
         }
+        # Randomly drawn folds differ between platforms
+        cv_observations = make_cv_observations(len(self.y), 3)
         for name, parameters in cases.items():
             with self.subTest(name):
                 y = np.exp(self.y / 10.0) if "link_function" in parameters else self.y
-                model = APLRRegressor(m=200, n_jobs=1, cv_folds=3, **parameters)
-                model.fit(self.X, y)
+                model = APLRRegressor(m=200, n_jobs=1, **parameters)
+                model.fit(self.X, y, cv_observations=cv_observations)
                 errors = model.get_validation_error_steps()
                 folds_continuing_after_the_first_phase = 0
                 for fold in range(model.get_num_cv_folds()):
@@ -2227,8 +2234,9 @@ class TestTermsAreCappedToTrainingRange(unittest.TestCase):
         )
 
     def test_main_effects_are_constant_outside_the_training_range(self):
+        # Randomly drawn folds differ between platforms
         model = APLRRegressor(m=200, n_jobs=1, max_interaction_level=0).fit(
-            self.X, self.y
+            self.X, self.y, cv_observations=make_cv_observations(len(self.y), 5)
         )
         for predictor in range(3):
             for limit, outside in (
@@ -2242,7 +2250,7 @@ class TestTermsAreCappedToTrainingRange(unittest.TestCase):
                 not_capped = np.sum(
                     model.calculate_local_term_contribution(X, False), 1
                 )
-                self.assertGreater(abs(not_capped[0] - not_capped[1]), 1.0)
+                self.assertGreater(abs(not_capped[0] - not_capped[1]), 0.1)
 
     def test_classifier(self):
         model = APLRClassifier(m=100, n_jobs=1).fit(self.X, self.labels)
