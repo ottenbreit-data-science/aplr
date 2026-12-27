@@ -1093,6 +1093,8 @@ class TestAPLRPythonAPI(unittest.TestCase):
 
         try:
             import matplotlib
+
+            matplotlib.use("Agg")
         except ImportError:
             self.skipTest("matplotlib is not installed")
         with tempfile.TemporaryDirectory() as directory:

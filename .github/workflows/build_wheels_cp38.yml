@@ -21,9 +21,10 @@ jobs:
           CIBW_ENVIRONMENT_MACOS: MACOSX_DEPLOYMENT_TARGET=11.0
           CIBW_TEST_REQUIRES: pytest
           # Try to install sklearn when the target supports it; otherwise skip the
-          # sklearn compatibility module cleanly at runtime.
-          CIBW_BEFORE_TEST: python -m pip install scikit-learn || true
-          CIBW_BEFORE_TEST_WINDOWS: python -m pip install --only-binary=scikit-learn,scipy scikit-learn || exit 0
+          # sklearn compatibility module cleanly at runtime. The same applies to
+          # matplotlib and the plotting tests.
+          CIBW_BEFORE_TEST: "python -m pip install scikit-learn || true; python -m pip install --only-binary=:all: matplotlib || true"
+          CIBW_BEFORE_TEST_WINDOWS: "python -m pip install --only-binary=scikit-learn,scipy scikit-learn & python -m pip install --only-binary=:all: matplotlib || exit 0"
           CIBW_TEST_SOURCES: "tests"
           CIBW_TEST_COMMAND: c++ -std=c++17 -O2 -pthread {project}/cpp/tests.cpp -o /tmp/aplr_cpp_tests && /tmp/aplr_cpp_tests && pytest {project}/tests/tests.py {project}/tests/test_sklearn_compatibility.py -q
           # Commands on Windows are run by cmd, and /tmp does not exist there
