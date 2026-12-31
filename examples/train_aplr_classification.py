@@ -34,6 +34,10 @@ param_grid = ParameterGrid(
         "penalty_for_interactions": [0.0, 0.5, 1.0],
         "min_observations_in_split": [0.3, 0.4, 0.5],
         "ridge_penalty": [0, 0.0001],
+        "term_type": [
+            "aplr",
+            "spline",
+        ],  # Piecewise linear terms or splines. The best one depends on the data.
     }
 )
 best_model: APLRClassifier = None
@@ -80,6 +84,9 @@ categories = (
 # Accessing the logit model that predicts whether an observation belongs to class "1" or not. The logit model is an APLRRegressor and can be used
 # for example for interpretation purposes.
 logit_model_for_class_1 = best_model.get_logit_model(category="1")
+
+# The formula of each spline in this logit model, as a dictionary with a DataFrame for each spline. Empty if term_type is "aplr" in the best model.
+spline_formulas_for_class_1 = logit_model_for_class_1.get_spline_formulas()
 
 # Estimated feature importance in the training data, average of the underlying logit models.
 estimated_feature_importance = pd.DataFrame(

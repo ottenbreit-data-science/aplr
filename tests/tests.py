@@ -2387,6 +2387,159 @@ class TestTermsAreCappedToTrainingRange(unittest.TestCase):
         self.assertTrue(np.isnan(restored.min_value_in_training))
         self.assertTrue(np.isnan(restored.max_value_in_training))
 
+        # Only predictions are then capped
+        model = pickle.loads(pickle.dumps(self.regressor))
+        cpp_model = model.APLRRegressor
+        terms = cpp_model.terms
+        for term in terms:
+            term.min_value_in_training = term.max_value_in_training = np.nan
+        cpp_model.terms = terms
+        self.assertTrue(np.isnan(cpp_model.terms[0].min_value_in_training))
+        np.testing.assert_array_equal(
+            model.predict(self.extreme),
+            np.clip(
+                self.regressor.predict(self.extreme, False),
+                cpp_model.min_training_prediction_or_response,
+                cpp_model.max_training_prediction_or_response,
+            ),
+        )
+
+
+class TestTrainingDoesNotDependOnLevels(unittest.TestCase):
+    """Changes in 10.28.0: the starting point, and terms that are estimated jointly with the intercept."""
+
+    def setUp(self):
+        self.rng = np.random.default_rng(0)
+        # Multiples of 1 / 1024 are not rounded when constants are added
+        self.X = np.round(self.rng.normal(size=(500, 3)) * 1024) / 1024
+        self.y = self.X[:, 0] + np.maximum(self.X[:, 1], 0.0) + 5.0
+        self.cv_observations = np.where(np.arange(500) % 4, 1, -1)[:, None]
+        self.in_training = self.cv_observations[:, 0] == 1
+
+    def _get_starting_point(self, sample_weight=np.empty(0), **parameters):
+        # The learning rate is so low that the first boosting step has practically no effect
+        model = APLRRegressor(m=1, v=1e-9, n_jobs=1, **parameters)
+        model.fit(
+            self.X,
+            self.y,
+            sample_weight=sample_weight,
+            cv_observations=self.cv_observations,
+        )
+        return np.mean(model.predict(self.X, False))
+
+    def test_starting_point(self):
+        weights = self.rng.uniform(0.5, 2.0, 500)
+        y = self.y[self.in_training]
+        average = np.average(y, weights=weights[self.in_training])
+        for parameters in [
+            {},
+            {"loss_function": "poisson", "link_function": "log"},
+            {"loss_function": "gamma", "link_function": "log"},
+        ]:
+            with self.subTest(parameters=parameters):
+                if parameters:
+                    self.y = np.abs(self.y) + 0.1
+                    y = self.y[self.in_training]
+                    average = np.average(y, weights=weights[self.in_training])
+                start = self._get_starting_point(weights, **parameters)
+                self.assertAlmostEqual(start, average, places=5)
+        spacing = np.max(np.diff(np.sort(y)[150:350]))
+        start = self._get_starting_point(loss_function="mae")
+        self.assertAlmostEqual(start, np.median(y), delta=2 * spacing)
+        start = self._get_starting_point(loss_function="quantile", quantile=0.7)
+        self.assertAlmostEqual(start, np.quantile(y, 0.7), delta=2 * spacing)
+
+    def test_predictors_far_from_zero(self):
+        y = self.y + 0.3 * self.rng.normal(size=500)
+        for term_type in ["aplr", "spline"]:
+            errors = []
+            for level in [0.0, 4096.0]:
+                model = APLRRegressor(m=100, n_jobs=1, term_type=term_type)
+                model.fit(self.X + level, y, cv_observations=self.cv_observations)
+                errors.append(model.get_cv_error())
+            with self.subTest(term_type=term_type):
+                self.assertAlmostEqual(errors[1] / errors[0], 1.0, delta=0.05)
+
+
+class TestChangesIn1029(unittest.TestCase):
+    def setUp(self):
+        rng = np.random.default_rng(3)
+        self.X = rng.normal(size=(500, 4))
+        self.y = self.X[:, 0] + 0.3 * rng.normal(size=500)
+
+    def test_defaults(self):
+        self.assertEqual(APLRRegressor().m, 10000)
+        self.assertEqual(APLRClassifier().m, 10000)
+        self.assertEqual({p["m"] for p in APLRTuner().parameter_grid}, {10000})
+        X_extreme = self.X * 10
+        classifier = APLRClassifier(m=50, n_jobs=1)
+        classifier.fit(self.X, np.where(self.y > 0, "b", "a"))
+        regressor = APLRRegressor(m=50, n_jobs=1).fit(self.X, self.y)
+        for predict in [classifier.predict_class_probabilities, regressor.predict]:
+            np.testing.assert_array_equal(predict(X_extreme), predict(X_extreme, True))
+            self.assertFalse(
+                np.array_equal(predict(X_extreme), predict(X_extreme, False))
+            )
+
+    def test_custom_functions_receive_the_original_response_with_log_link(self):
+        y = 1000.0 * np.exp(self.y)
+        received = []
+
+        def negative_gradient(y, predictions, *_):
+            received.append((np.max(y), np.mean(predictions)))
+            return y - predictions
+
+        APLRRegressor(
+            m=10,
+            n_jobs=1,
+            loss_function="custom_function",
+            link_function="log",
+            calculate_custom_loss_function=lambda y, p, *_: np.mean((y - p) ** 2),
+            calculate_custom_negative_gradient_function=negative_gradient,
+            calculate_custom_hessian_function=lambda y, *_: np.ones_like(y),
+        ).fit(self.X, y, cv_observations=make_cv_observations(500, 2))
+        highest, _ = np.max(received, axis=0)
+        self.assertAlmostEqual(highest / np.max(y), 1.0, places=9)
+        self.assertAlmostEqual(received[-1][1] / np.mean(y), 1.0, delta=0.5)
+
+    def test_redundant_conditions_in_interactions(self):
+        """When predictors contain the same information, one of the conditions must be kept."""
+        X = np.random.default_rng(5).normal(size=(500, 4))
+        y = 5.0 * ((X[:, 0] > 0) & (X[:, 1] > 0) & (X[:, 2] > 0)) * (1 + X[:, 3])
+        X = np.column_stack([X, X[:, :3], X[:, 0] + X[:, 1]])
+        model = APLRRegressor(
+            m=300, n_jobs=1, max_interaction_level=5, penalty_for_interactions=0.0
+        ).fit(X, y, cv_observations=make_cv_observations(500, 3))
+        # 0.32 if all of the redundant conditions are removed, otherwise 0.29
+        self.assertLess(model.get_cv_error() / np.var(y), 0.305)
+
+    def test_tuner_selects_a_model_when_errors_are_infinite(self):
+        parameters = {
+            "m": [5, 10],
+            "n_jobs": [1],
+            "validation_tuning_metric": ["custom_function"],
+            "calculate_custom_validation_error_function": [lambda *_: float("inf")],
+        }
+        for sequential_tuning in [False, True]:
+            with self.subTest(sequential_tuning=sequential_tuning):
+                tuner = APLRTuner(parameters, sequential_tuning=sequential_tuning)
+                tuner.fit(self.X, self.y)
+                self.assertEqual(tuner.predict(self.X).shape, (500,))
+
+    def test_tuner_does_not_keep_the_model_from_an_earlier_fit(self):
+        for sequential_tuning in [False, True]:
+            with self.subTest(sequential_tuning=sequential_tuning):
+                tuner = APLRTuner(
+                    {"m": [20, 30], "n_jobs": [1]}, sequential_tuning=sequential_tuning
+                )
+                tuner.fit(self.X, self.y)
+                first = tuner.get_best_estimator()
+                # Is more difficult, so the errors are higher
+                tuner.fit(self.X[:, 1:], 100.0 * self.y)
+                self.assertIsNot(tuner.get_best_estimator(), first)
+                self.assertEqual(tuner.predict(self.X[:, 1:]).shape, (500,))
+                self.assertEqual(len(tuner.get_cv_results()), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

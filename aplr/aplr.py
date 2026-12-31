@@ -37,6 +37,17 @@ IntVector = np.ndarray
 IntMatrix = np.ndarray
 
 
+def _get_number_of_interactions(
+    max_interactions: Union[int, float], number_of_columns: int
+) -> int:
+    """Integers are the number of interactions. Floats are relative to the number of columns in X, for example 0.5 for 50%."""
+    if not isinstance(max_interactions, (float, np.floating)):
+        return max_interactions
+    if not np.isfinite(max_interactions) or max_interactions < 0:
+        raise ValueError("max_interactions must be finite and cannot be negative.")
+    return int(np.ceil(max_interactions * number_of_columns))
+
+
 def _dataframe_to_cpp_dataframe(df: pd.DataFrame) -> aplr_cpp.CppDataFrame:
     """Converts a pandas DataFrame to a CppDataFrame."""
     cpp_df = aplr_cpp.CppDataFrame()
@@ -122,7 +133,7 @@ class APLRRegressor(RegressorMixin, BaseEstimator):
         cv_folds: int = 5,
         bins: int = 300,
         max_interaction_level: int = 1,
-        max_interactions: int = 100000,
+        max_interactions: Union[int, float] = 100000,
         min_observations_in_split: float = 0.3,
         ineligible_boosting_steps_added: int = 15,
         max_eligible_terms: int = 7,
@@ -190,6 +201,10 @@ class APLRRegressor(RegressorMixin, BaseEstimator):
             Callable[[FloatVector], FloatVector]
         ] = None,
         time_limit: float = np.nan,
+        term_type: str = "aplr",
+        interaction_knots: int = 10,
+        spline_degrees_of_freedom: float = 3.0,
+        interaction_degrees_of_freedom: float = 6.0,
     ):
         self.m = m
         self.v = v
@@ -246,6 +261,10 @@ class APLRRegressor(RegressorMixin, BaseEstimator):
             calculate_custom_differentiate2_predictions_wrt_linear_predictor_function
         )
         self.time_limit = time_limit
+        self.term_type = term_type
+        self.interaction_knots = interaction_knots
+        self.spline_degrees_of_freedom = spline_degrees_of_freedom
+        self.interaction_degrees_of_freedom = interaction_degrees_of_freedom
 
         # Creating aplr_cpp and setting parameters
         self.APLRRegressor = aplr_cpp.APLRRegressor()
@@ -262,7 +281,8 @@ class APLRRegressor(RegressorMixin, BaseEstimator):
         self.APLRRegressor.cv_folds = self.cv_folds
         self.APLRRegressor.bins = self.bins
         self.APLRRegressor.max_interaction_level = self.max_interaction_level
-        self.APLRRegressor.max_interactions = self.max_interactions
+        if not isinstance(self.max_interactions, (float, np.floating)):
+            self.APLRRegressor.max_interactions = self.max_interactions
         self.APLRRegressor.min_observations_in_split = self.min_observations_in_split
         self.APLRRegressor.ineligible_boosting_steps_added = (
             self.ineligible_boosting_steps_added
@@ -318,6 +338,14 @@ class APLRRegressor(RegressorMixin, BaseEstimator):
             self.calculate_custom_differentiate2_predictions_wrt_linear_predictor_function
         )
         self.APLRRegressor.time_limit = self.time_limit
+        self.APLRRegressor.term_type = self.term_type
+        self.APLRRegressor.interaction_knots = self.interaction_knots
+        self.APLRRegressor.spline_degrees_of_freedom = (
+            self.spline_degrees_of_freedom
+        )
+        self.APLRRegressor.interaction_degrees_of_freedom = (
+            self.interaction_degrees_of_freedom
+        )
 
     def fit(
         self,
@@ -335,9 +363,13 @@ class APLRRegressor(RegressorMixin, BaseEstimator):
         predictor_penalties_for_non_linearity: List[float] = [],
         predictor_penalties_for_interactions: List[float] = [],
         predictor_min_observations_in_split: List[float] = [],
+        interactions_without_main_effects: List[List[int]] = [],
     ):
         self.n_features_in_ = X.shape[1]
         self.__set_params_cpp()
+        self.APLRRegressor.max_interactions = _get_number_of_interactions(
+            self.max_interactions, X.shape[1]
+        )
         X = _prepare_input_data(X, self.preprocess)
         progress_callback = _build_progress_callback(self.verbosity)
         if progress_callback is not None:
@@ -361,6 +393,7 @@ class APLRRegressor(RegressorMixin, BaseEstimator):
                 predictor_penalties_for_non_linearity,
                 predictor_penalties_for_interactions,
                 predictor_min_observations_in_split,
+                interactions_without_main_effects,
             )
         finally:
             self.APLRRegressor.clear_progress_callback()
@@ -504,6 +537,41 @@ class APLRRegressor(RegressorMixin, BaseEstimator):
             additional_points,
             cap_predictions_to_minmax_in_training,
         )
+
+    def get_spline_formulas(self) -> Dict[str, pd.DataFrame]:
+        """
+        Gets the exact formula of each spline in the model, for example for calculating predictions outside of Python.
+
+        A spline consists of polynomials that each apply to a range of predictor values. The formulas give the values that
+        calculate_terms returns by default, and that are used in predictions by default. To calculate such a value:
+        1) Limit the predictor x to the range from the lowest value in "from" to the highest value in "to".
+        2) Use the row where "from" <= x <= "to".
+        3) z = x if transform_scale is 0. Otherwise, z = asinh((x - transform_center) / transform_scale).
+        4) d = z - origin.
+        5) value = c0 + c1 * d + c2 * d^2 + c3 * d^3.
+        6) Limit the value to the range from min_value to max_value.
+        Interactions have the same columns for both predictors, with names that end with _1 and _2 in the same order as in the
+        name of the term. Their value is the sum of c<i><j> * d_1^i * d_2^j for all i and j from 0 to 3.
+
+        :return: A dictionary where the keys are term names and the values are DataFrames with one row for each polynomial. It
+            is empty if the model has no splines. Terms that are not splines have formulas as names and are not included.
+        """
+        position = ["from", "to", "transform_center", "transform_scale", "origin"]
+        formulas: Dict[str, pd.DataFrame] = {}
+        for term in self.APLRRegressor.terms:
+            if not term.is_spline:
+                continue
+            pieces = term.get_spline_pieces()
+            if pieces.shape[1] == 9:
+                columns = position + [f"c{i}" for i in range(4)]
+            else:
+                columns = [f"{name}_{k}" for k in (1, 2) for name in position]
+                columns += [f"c{i}{j}" for i in range(4) for j in range(4)]
+            formula = pd.DataFrame(pieces, columns=columns)
+            formula["min_value"] = term.min_value_in_training
+            formula["max_value"] = term.max_value_in_training
+            formulas[term.name] = formula
+        return formulas
 
     def get_cv_error(self) -> float:
         return self.APLRRegressor.get_cv_error()
@@ -726,6 +794,10 @@ class APLRRegressor(RegressorMixin, BaseEstimator):
             "calculate_custom_hessian_function": self.calculate_custom_hessian_function,
             "calculate_custom_differentiate2_predictions_wrt_linear_predictor_function": self.calculate_custom_differentiate2_predictions_wrt_linear_predictor_function,
             "time_limit": self.time_limit,
+            "term_type": self.term_type,
+            "interaction_knots": self.interaction_knots,
+            "spline_degrees_of_freedom": self.spline_degrees_of_freedom,
+            "interaction_degrees_of_freedom": self.interaction_degrees_of_freedom,
         }
 
     # For sklearn
@@ -758,6 +830,10 @@ class APLRRegressor(RegressorMixin, BaseEstimator):
             ] = None
         if "time_limit" not in state:
             state["time_limit"] = np.nan
+        state.setdefault("term_type", "aplr")
+        state.setdefault("interaction_knots", 10)
+        state.setdefault("spline_degrees_of_freedom", 3.0)
+        state.setdefault("interaction_degrees_of_freedom", 6.0)
         self.__dict__.update(state)
         self.__set_params_cpp()
 
@@ -781,7 +857,7 @@ class APLRClassifier(ClassifierMixin, BaseEstimator):
         bins: int = 300,
         verbosity: int = 0,
         max_interaction_level: int = 1,
-        max_interactions: int = 100000,
+        max_interactions: Union[int, float] = 100000,
         min_observations_in_split: float = 0.3,
         ineligible_boosting_steps_added: int = 15,
         max_eligible_terms: int = 7,
@@ -796,6 +872,10 @@ class APLRClassifier(ClassifierMixin, BaseEstimator):
         preprocess: bool = True,
         validation_ratio: float = np.nan,
         time_limit: float = np.nan,
+        term_type: str = "aplr",
+        interaction_knots: int = 10,
+        spline_degrees_of_freedom: float = 3.0,
+        interaction_degrees_of_freedom: float = 6.0,
     ):
         self.m = m
         self.v = v
@@ -826,6 +906,10 @@ class APLRClassifier(ClassifierMixin, BaseEstimator):
         self.preprocess = preprocess
         self.validation_ratio = validation_ratio
         self.time_limit = time_limit
+        self.term_type = term_type
+        self.interaction_knots = interaction_knots
+        self.spline_degrees_of_freedom = spline_degrees_of_freedom
+        self.interaction_degrees_of_freedom = interaction_degrees_of_freedom
 
         # Creating aplr_cpp and setting parameters
         self.APLRClassifier = aplr_cpp.APLRClassifier()
@@ -841,7 +925,8 @@ class APLRClassifier(ClassifierMixin, BaseEstimator):
         self.APLRClassifier.bins = self.bins
         self.APLRClassifier.verbosity = self.verbosity
         self.APLRClassifier.max_interaction_level = self.max_interaction_level
-        self.APLRClassifier.max_interactions = self.max_interactions
+        if not isinstance(self.max_interactions, (float, np.floating)):
+            self.APLRClassifier.max_interactions = self.max_interactions
         self.APLRClassifier.min_observations_in_split = self.min_observations_in_split
         self.APLRClassifier.ineligible_boosting_steps_added = (
             self.ineligible_boosting_steps_added
@@ -864,6 +949,14 @@ class APLRClassifier(ClassifierMixin, BaseEstimator):
         self.APLRClassifier.preprocess = self.preprocess
         self.APLRClassifier.validation_ratio = self.validation_ratio
         self.APLRClassifier.time_limit = self.time_limit
+        self.APLRClassifier.term_type = self.term_type
+        self.APLRClassifier.interaction_knots = self.interaction_knots
+        self.APLRClassifier.spline_degrees_of_freedom = (
+            self.spline_degrees_of_freedom
+        )
+        self.APLRClassifier.interaction_degrees_of_freedom = (
+            self.interaction_degrees_of_freedom
+        )
 
     def fit(
         self,
@@ -879,9 +972,13 @@ class APLRClassifier(ClassifierMixin, BaseEstimator):
         predictor_penalties_for_non_linearity: List[float] = [],
         predictor_penalties_for_interactions: List[float] = [],
         predictor_min_observations_in_split: List[float] = [],
+        interactions_without_main_effects: List[List[int]] = [],
     ):
         self.n_features_in_ = X.shape[1]
         self.__set_params_cpp()
+        self.APLRClassifier.max_interactions = _get_number_of_interactions(
+            self.max_interactions, X.shape[1]
+        )
 
         X = _prepare_input_data(X, self.preprocess)
 
@@ -909,6 +1006,7 @@ class APLRClassifier(ClassifierMixin, BaseEstimator):
                 predictor_penalties_for_non_linearity,
                 predictor_penalties_for_interactions,
                 predictor_min_observations_in_split,
+                interactions_without_main_effects,
             )
         finally:
             self.APLRClassifier.clear_progress_callback()
@@ -979,6 +1077,10 @@ class APLRClassifier(ClassifierMixin, BaseEstimator):
             preprocess=self.preprocess,
             validation_ratio=self.validation_ratio,
             time_limit=self.time_limit,
+            term_type=self.term_type,
+            interaction_knots=self.interaction_knots,
+            spline_degrees_of_freedom=self.spline_degrees_of_freedom,
+            interaction_degrees_of_freedom=self.interaction_degrees_of_freedom,
         )
 
         logit_model_py.APLRRegressor = logit_model_cpp
@@ -1032,6 +1134,10 @@ class APLRClassifier(ClassifierMixin, BaseEstimator):
             "preprocess": self.preprocess,
             "validation_ratio": self.validation_ratio,
             "time_limit": self.time_limit,
+            "term_type": self.term_type,
+            "interaction_knots": self.interaction_knots,
+            "spline_degrees_of_freedom": self.spline_degrees_of_freedom,
+            "interaction_degrees_of_freedom": self.interaction_degrees_of_freedom,
         }
 
     # For sklearn
@@ -1055,6 +1161,10 @@ class APLRClassifier(ClassifierMixin, BaseEstimator):
             state["validation_ratio"] = np.nan
         if "time_limit" not in state:
             state["time_limit"] = np.nan
+        state.setdefault("term_type", "aplr")
+        state.setdefault("interaction_knots", 10)
+        state.setdefault("spline_degrees_of_freedom", 3.0)
+        state.setdefault("interaction_degrees_of_freedom", 6.0)
         self.__dict__.update(state)
         self.__set_params_cpp()
 
@@ -1069,6 +1179,7 @@ class APLRTuner:
             "penalty_for_interactions": [0.0, 0.5, 1.0],
             "min_observations_in_split": [0.3, 0.4, 0.5],
             "ridge_penalty": [0, 0.0001],
+            "term_type": ["aplr", "spline"],
         },
         is_regressor: bool = True,
         sequential_tuning: bool = False,
@@ -1088,9 +1199,35 @@ class APLRTuner:
     def _create_parameter_grid(self) -> List[Dict[str, Any]]:
         items = sorted(self.parameters.items())
         keys, values = zip(*items)
-        combinations = list(itertools.product(*values))
-        grid = [dict(zip(keys, combination)) for combination in combinations]
+        grid = []
+        combinations_in_grid = set()
+        # Positions are compared instead of values, because the latter are not always hashable
+        for positions in itertools.product(*(range(len(v)) for v in values)):
+            params = {k: v[i] for k, v, i in zip(keys, values, positions)}
+            combination = self._remove_differences_without_effect(
+                params, dict(zip(keys, positions))
+            )
+            if combination not in combinations_in_grid:
+                combinations_in_grid.add(combination)
+                grid.append(params)
         return grid
+
+    @staticmethod
+    def _remove_differences_without_effect(
+        params: Dict[str, Any], identifiers: Dict[str, Any]
+    ) -> tuple:
+        """
+        Combinations of parameters that give the same output also give the same model.
+
+        :param params: The parameters.
+        :param identifiers: For each parameter, something hashable that identifies its value.
+        """
+        identifiers = dict(identifiers)
+        if params.get("term_type") == "spline":
+            identifiers.pop("ridge_penalty", None)
+            if params.get("max_interaction_level", 1) >= 1:
+                identifiers["max_interaction_level"] = "interactions"
+        return tuple(sorted(identifiers.items(), key=lambda item: item[0]))
 
     def fit(self, X: Union[pd.DataFrame, FloatMatrix], y: FloatVector, **kwargs):
         self.cv_results: List[Dict[str, Any]] = []
@@ -1109,7 +1246,9 @@ class APLRTuner:
                 for val in self.parameters[key]:
                     trial_params = current_params.copy()
                     trial_params[key] = val
-                    params_hash = tuple(sorted(trial_params.items()))
+                    params_hash = self._remove_differences_without_effect(
+                        trial_params, trial_params
+                    )
 
                     if params_hash in results_cache:
                         error = results_cache[params_hash]

@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented in this file.
 
+## [10.30.0] - 2026-12-31
+
+### Added
+- **Splines:** The new parameter `term_type` in `APLRRegressor` and `APLRClassifier` can be set to `"spline"`. The model then consists of smoothing splines for main effects and tensor product splines for two-way interactions, normally with one term for each predictor or pair of predictors. Predictors with only two values have ordinary regression coefficients. The default is `"aplr"`, which gives the same models as before. On 49 benchmark datasets with at most 20000 training observations, the prediction error with splines was on average 1.0% lower than with `"aplr"` (median 0.7% lower), with 79 instead of 2108 terms on average. It was more than 1% lower on 22 datasets and more than 1% higher on 12, with changes from -28% to +45%. Choosing the term type with the lowest cross-validation error, which `APLRTuner` can do, reduced the error by 2.9% on average. Details:
+  - The new parameters `spline_degrees_of_freedom` (default 3.0) and `interaction_degrees_of_freedom` (default 6.0) are the most important settings for how smooth the main effects and interactions are. Lower values give smoother effects and often predict better on small datasets, while higher values can predict better on large datasets with complex effects. See the API reference for advice. `interaction_knots` limits how detailed interactions can be.
+  - Most other options can be used with splines, including monotonic constraints, `max_terms`, predictor specific learning rates and penalties, and starting with linear or main effects. The exceptions are `prioritized_predictors_indexes` and `ridge_penalty`. A `max_interaction_level` above 1 gives the same model as 1.
+  - The new method `get_spline_formulas` in `APLRRegressor` returns the exact formula of each spline, so that predictions can be calculated outside of Python. For `APLRClassifier`, use it on the models from `get_logit_model`.
+- **Interactions Without Main Effects:** The new argument `interactions_without_main_effects` in `fit` specifies interactions between predictors that cannot have main effects, for example coordinates. This makes it possible to train a model without any main effects.
+- **Number of Interactions as a Share:** `max_interactions` can now also be a float, which is interpreted as a share of the number of columns in `X` and rounded up. Note that `1` allows one interaction, while `1.0` allows as many interactions as there are columns.
+
+### Changed
+- **`APLRTuner` Also Tries Splines by Default:** The default search space now includes `"term_type": ["aplr", "spline"]`, so the best model can be of either type. This increases the number of models that are trained from 18 to 27 when `parameters` is not provided. Combinations that would give identical spline models, because they only differ in `ridge_penalty` or in a `max_interaction_level` of 1 or higher, are only trained once. Use `"term_type": ["aplr"]` to only get piecewise linear terms, for example if `prioritized_predictors_indexes` is used, since splines do not support it. The default `term_type` in `APLRRegressor` and `APLRClassifier` is still `"aplr"`.
+- **Updated Examples:** The examples now also tune `term_type`, and the new example `train_aplr_regression_using_splines.py` shows how to train a model with splines and use their formulas.
+
+### Fixed
+- **Models From Earlier Versions on Windows ARM:** Models that were saved by versions before `10.29.0` could give invalid (NaN) predictions in version `10.29.0` on Windows with an ARM processor when `cap_predictions_to_minmax_in_training` was `True`.
+
 ## [10.29.0] - 2026-12-27
 
 ### Changed

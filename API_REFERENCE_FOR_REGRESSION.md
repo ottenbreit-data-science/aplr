@@ -1,6 +1,6 @@
 # APLRRegressor
 
-## class aplr.APLRRegressor(m:int = 10000, v:float = 0.5, random_state:int = 0, loss_function:str = "mse", link_function:str = "identity", n_jobs:int = 0, cv_folds:int = 5, bins:int = 300, max_interaction_level:int = 1, max_interactions:int = 100000, min_observations_in_split:float = 0.3, ineligible_boosting_steps_added:int = 15, max_eligible_terms:int = 7, verbosity:int = 0, dispersion_parameter:float = 1.5, validation_tuning_metric:str = "default", quantile:float = 0.5, calculate_custom_validation_error_function:Optional[Callable[[FloatVector, FloatVector, FloatVector, FloatVector, FloatMatrix], float]] = None, calculate_custom_loss_function:Optional[Callable[[FloatVector, FloatVector, FloatVector, FloatVector, FloatMatrix], float]] = None, calculate_custom_negative_gradient_function:Optional[Callable[[FloatVector, FloatVector, FloatVector, FloatMatrix],FloatVector]] = None, calculate_custom_transform_linear_predictor_to_predictions_function:Optional[Callable[[FloatVector], FloatVector]] = None, calculate_custom_differentiate_predictions_wrt_linear_predictor_function:Optional[Callable[[FloatVector], FloatVector]] = None, boosting_steps_before_interactions_are_allowed:int = 0, monotonic_constraints_ignore_interactions:bool = False, group_mse_by_prediction_bins:int = 10, group_mse_cycle_min_obs_in_bin:int = 30, early_stopping_rounds:int = 200, num_first_steps_with_linear_effects_only:int = 0, penalty_for_non_linearity:float = 0.0, penalty_for_interactions:float = 0.5, max_terms:int = 0, ridge_penalty: float = 0.0001, mean_bias_correction:bool = False, faster_convergence:bool = False, preprocess:bool = True, validation_ratio:float = np.nan, calculate_custom_hessian_function:Optional[Callable[[FloatVector, FloatVector, FloatVector, FloatMatrix],FloatVector]] = None, calculate_custom_differentiate2_predictions_wrt_linear_predictor_function:Optional[Callable[[FloatVector], FloatVector]] = None, time_limit:float = np.nan)
+## class aplr.APLRRegressor(m:int = 10000, v:float = 0.5, random_state:int = 0, loss_function:str = "mse", link_function:str = "identity", n_jobs:int = 0, cv_folds:int = 5, bins:int = 300, max_interaction_level:int = 1, max_interactions:int = 100000, min_observations_in_split:float = 0.3, ineligible_boosting_steps_added:int = 15, max_eligible_terms:int = 7, verbosity:int = 0, dispersion_parameter:float = 1.5, validation_tuning_metric:str = "default", quantile:float = 0.5, calculate_custom_validation_error_function:Optional[Callable[[FloatVector, FloatVector, FloatVector, FloatVector, FloatMatrix], float]] = None, calculate_custom_loss_function:Optional[Callable[[FloatVector, FloatVector, FloatVector, FloatVector, FloatMatrix], float]] = None, calculate_custom_negative_gradient_function:Optional[Callable[[FloatVector, FloatVector, FloatVector, FloatMatrix],FloatVector]] = None, calculate_custom_transform_linear_predictor_to_predictions_function:Optional[Callable[[FloatVector], FloatVector]] = None, calculate_custom_differentiate_predictions_wrt_linear_predictor_function:Optional[Callable[[FloatVector], FloatVector]] = None, boosting_steps_before_interactions_are_allowed:int = 0, monotonic_constraints_ignore_interactions:bool = False, group_mse_by_prediction_bins:int = 10, group_mse_cycle_min_obs_in_bin:int = 30, early_stopping_rounds:int = 200, num_first_steps_with_linear_effects_only:int = 0, penalty_for_non_linearity:float = 0.0, penalty_for_interactions:float = 0.5, max_terms:int = 0, ridge_penalty: float = 0.0001, mean_bias_correction:bool = False, faster_convergence:bool = False, preprocess:bool = True, validation_ratio:float = np.nan, calculate_custom_hessian_function:Optional[Callable[[FloatVector, FloatVector, FloatVector, FloatMatrix],FloatVector]] = None, calculate_custom_differentiate2_predictions_wrt_linear_predictor_function:Optional[Callable[[FloatVector], FloatVector]] = None, time_limit:float = np.nan, term_type:str = "aplr", interaction_knots:int = 10, spline_degrees_of_freedom:float = 3.0, interaction_degrees_of_freedom:float = 6.0)
 
 ### Constructor parameters
 
@@ -16,7 +16,7 @@ Used to randomly split training observations into cv_folds if ***cv_observations
 #### loss_function (default = "mse")
 Determines the loss function used. Allowed values are "mse", "binomial", "poisson", "gamma", "tweedie", "group_mse", "group_mse_cycle","mae", "quantile", "negative_binomial", "cauchy", "weibull", "huber", "exponential_power" and "custom_function". This is used together with ***link_function***. When ***loss_function*** is "group_mse" then the "group" argument in the ***fit*** method must be provided. In the latter case APLR will try to minimize group MSE when training the model. When using "group_mse_cycle", ***group_mse_cycle_min_obs_in_bin*** controls the minimum amount of observations in each group. For a description of "group_mse_cycle" see ***group_mse_cycle_min_obs_in_bin***. The ***loss_function*** "quantile" is used together with the ***quantile*** constructor parameter. When ***loss_function*** is "custom_function" then the constructor parameters ***calculate_custom_loss_function***, ***calculate_custom_negative_gradient_function*** and ***calculate_custom_hessian_function***, all described below, must be provided.
 
-### link_function (default = "identity")
+#### link_function (default = "identity")
 Determines how the linear predictor is transformed to predictions. Allowed values are "identity", "logit", "log" and "custom_function". For an ordinary regression model use ***loss_function*** "mse" and ***link_function*** "identity". For logistic regression use ***loss_function*** "binomial" and ***link_function*** "logit". For a multiplicative model use the "log" ***link_function***. The "log" ***link_function*** often works best with a "poisson", "gamma", "tweedie", "negative_binomial" or "weibull" ***loss_function***, depending on the data. The ***loss_function*** "poisson", "gamma", "tweedie", "negative_binomial" or "weibull" should only be used with the "log" ***link_function***. Inappropriate combinations of ***loss_function*** and ***link_function*** may result in a warning message when fitting the model and/or a poor model fit. When ***link_function*** is "custom_function", you must provide the constructor parameters ***calculate_custom_transform_linear_predictor_to_predictions_function***, ***calculate_custom_differentiate_predictions_wrt_linear_predictor_function***, and ***calculate_custom_differentiate2_predictions_wrt_linear_predictor_function***, all described below.
 
 #### n_jobs (default = 0)
@@ -32,7 +32,7 @@ Specifies the maximum number of bins to discretize the data into when searching 
 Specifies the maximum allowed depth of interaction terms. ***0*** means that interactions are not allowed. This hyperparameter should be tuned by for example doing a grid search for best predictiveness. For best interpretability use 0 (or 1 if interactions are needed).
 
 #### max_interactions (default = 100000)
-The maximum number of interactions allowed in each underlying model. A lower value may be used to reduce computational time or to increase interpretability.
+The maximum number of interactions allowed in each underlying model. A lower value may be used to reduce computational time or to increase interpretability. A float is interpreted as a share of the number of columns in ***X***. For example, 0.5 allows up to 10 interactions if there are 20 columns.
 
 #### min_observations_in_split (default = 0.3)
 The minimum effective number of observations that a term in the model must rely on as well as the minimum number of boundary value observations where there cannot be splits. Values below 1.0 are interpreted as a power of the total number of training observations. For example, with 10,000 training observations, a value of `0.5` results in a minimum of `ceil(10000**0.5) = 100` observations. This hyperparameter should be tuned. Larger values are more appropriate for larger datasets. Larger values result in more robust models (lower variance), potentially at the expense of increased bias.
@@ -166,7 +166,39 @@ def custom_hessian_function(y, predictions, group, other_data):
 #### time_limit (default = NaN)
 An optional wall-clock budget for ***fit()*** in seconds. When it is set, the budget is split evenly across the cross validation folds (and, for ***APLRClassifier***, across the one-vs-rest logit models), with time left over from a fold or model that finishes early passed on to the ones still to be fitted. Boosting for a fold stops after the boosting step that exhausts its share, and the boosting steps completed up to that point are used to select the model as usual. At least one boosting step is always executed. Preprocessing and prediction are not counted. NaN disables the budget and negative values raise an error.
 
-## Method: fit(X:Union[pd.DataFrame, FloatMatrix], y:FloatVector, sample_weight:FloatVector = np.empty(0), X_names:List[str] = [], cv_observations:IntMatrix = np.empty([0, 0]), prioritized_predictors_indexes:List[int] = [], monotonic_constraints:List[int] = [], group:FloatVector = np.empty(0), interaction_constraints:List[List[int]] = [], other_data:FloatMatrix = np.empty([0, 0]), predictor_learning_rates:List[float] = [], predictor_penalties_for_non_linearity:List[float] = [], predictor_penalties_for_interactions:List[float] = [], predictor_min_observations_in_split: List[float] = [])
+#### term_type (default = "aplr")
+The kind of terms in the model.
+- ***"aplr"***: Linear and piecewise linear terms, and interactions between these.
+- ***"spline"***: Smooth effects. Main effects are smoothing splines, and interactions are tensor product splines of two predictors. Each boosting step fits splines with few degrees of freedom to the working residuals and adds a part of the best one to the model. The number of boosting steps, which is determined by early stopping, therefore decides how flexible the effects become. The model has one term for each predictor or pair of predictors that is used, for example ***spline(age)*** or ***tensor_spline(age, weight)***, with a coefficient of 1. Predictors with only two values have an ordinary regression coefficient. See ***get_spline_formulas*** for the exact formula of each spline.
+
+Splines give much fewer terms and are often easier to interpret when effects are smooth. Which one that predicts best depends on the data, so consider letting ***APLRTuner*** choose. Its default parameter grid includes both.
+
+How smooth the splines are depends mostly on ***spline_degrees_of_freedom*** and ***interaction_degrees_of_freedom***, which are worth adjusting.
+
+The following is different when ***term_type*** is "spline":
+- ***prioritized_predictors_indexes*** cannot be used.
+- Interactions are always between two predictors. A ***max_interaction_level*** above 1 therefore gives the same model as 1.
+- ***max_terms*** counts each spline as one term. During training, a linear effect and a spline for the same predictor count as two.
+- ***penalty_for_non_linearity*** makes linear effects compete with splines. If a predictor gets both, then the linear effect is included in the spline, except when the predictor has long tails and therefore is transformed. The model then has a term for each. This also applies to ***num_first_steps_with_linear_effects_only***. All interactions, except between predictors with two values, are regarded as non-linear.
+- ***ridge_penalty*** is not used.
+
+#### interaction_knots (default = 10)
+The maximum number of knots for each predictor in interactions when ***term_type*** is "spline". Must be at least 2. Higher values allow more detailed interactions but increase training time.
+
+#### spline_degrees_of_freedom (default = 3.0)
+The degrees of freedom, not including the intercept, of the splines that are fitted to main effects in each boosting step when ***term_type*** is "spline". Must be at least 1.0. The effects in the model can become more flexible than this, because each effect can be updated in many boosting steps.
+
+This parameter and ***interaction_degrees_of_freedom*** are the most important settings for how smooth the effects are. Plot the effects, for example with ***plot_affiliation_shape***, and adjust these parameters if the effects are too wiggly or too simple:
+- **Lower values**, for example 2.0 for main effects and 4.0 for interactions, give smoother effects. This often also predicts better on small datasets or when there is much noise, but can predict clearly worse on large datasets with complex effects.
+- **Higher values**, for example 12.0 for interactions, can predict better on large datasets with complex effects, but give more wiggly effects.
+- Low values require more boosting steps. Increase ***m*** if the output from ***get_optimal_m*** is close to ***m***.
+
+#### interaction_degrees_of_freedom (default = 6.0)
+As ***spline_degrees_of_freedom***, but for interactions. Values of 3.0 or lower give interactions without curvature, where the effect of each predictor is linear (after transforming predictors with long tails) with a slope that depends on the other predictor.
+
+The values for main effects and interactions are not directly comparable, because the degrees of freedom of an interaction are shared by two predictors. An interaction is approximately as smooth along each predictor as a main effect when ***interaction_degrees_of_freedom*** is (***spline_degrees_of_freedom*** + 1)² - 1, for example 8.0 when ***spline_degrees_of_freedom*** is 2.0. A high value compared to ***spline_degrees_of_freedom*** often makes the model rely more on interactions and less on main effects.
+
+## Method: fit(X:Union[pd.DataFrame, FloatMatrix], y:FloatVector, sample_weight:FloatVector = np.empty(0), X_names:List[str] = [], cv_observations:IntMatrix = np.empty([0, 0]), prioritized_predictors_indexes:List[int] = [], monotonic_constraints:List[int] = [], group:FloatVector = np.empty(0), interaction_constraints:List[List[int]] = [], other_data:FloatMatrix = np.empty([0, 0]), predictor_learning_rates:List[float] = [], predictor_penalties_for_non_linearity:List[float] = [], predictor_penalties_for_interactions:List[float] = [], predictor_min_observations_in_split: List[float] = [], interactions_without_main_effects: List[List[int]] = [])
 
 ***This method fits the model to data.***
 
@@ -190,7 +222,7 @@ An optional integer matrix specifying how each training observation is used in c
 An optional list of integers specifying the indexes of predictors (columns) in ***X*** that should be prioritized. Terms of the prioritized predictors will enter the model as long as they reduce the training error and do not contain too few effective observations. They will also be updated more often.
 
 #### monotonic_constraints
-An optional list of integers specifying monotonic constraints on model terms. For example, if there are three predictors in ***X***, then monotonic_constraints = [1,0,-1] means that 1) all terms using the first predictor in ***X*** as a main effect must have positive regression coefficients, 2) there are no monotonic constraints on terms using the second predictor in ***X***, and 3) all terms using the third predictor in ***X*** as a main effect must have negative regression coefficients. In the above example, if ***monotonic_constraints_ignore_interactions*** is ***False*** (default) then the first and the third predictors in ***X*** cannot be used in interaction terms as secondary effects. The latter guarantees monotonicity but can degrade predictiveness especially if a large proportion of predictors have monotonic constraints (in this case significantly fewer interaction terms can be formed).
+An optional list of integers specifying monotonic constraints on model terms. For example, if there are three predictors in ***X***, then monotonic_constraints = [1,0,-1] means that 1) all terms using the first predictor in ***X*** as a main effect must have positive regression coefficients, 2) there are no monotonic constraints on terms using the second predictor in ***X***, and 3) all terms using the third predictor in ***X*** as a main effect must have negative regression coefficients. In the above example, if ***monotonic_constraints_ignore_interactions*** is ***False*** (default) then the first and the third predictors in ***X*** cannot be used in interaction terms as secondary effects. The latter guarantees monotonicity but can degrade predictiveness especially if a large proportion of predictors have monotonic constraints (in this case significantly fewer interaction terms can be formed). If ***term_type*** is "spline", then the total effect of each term must instead be monotonic in each predictor with a constraint. This also applies to interactions, where both predictors can have constraints, unless ***monotonic_constraints_ignore_interactions*** is ***True***. For interactions, this is only guaranteed when predictions are capped to the range in the training data, which is the default in ***predict***.
 
 #### group
 A numpy vector of integers that is used when ***loss_function*** is "group_mse". For example, ***group*** may represent year (could be useful in a time series model).
@@ -202,16 +234,23 @@ An optional list containing lists of integers. Specifies interaction constraints
 An optional numpy matrix with other data. This is used in custom loss, negative gradient and validation error functions.
 
 #### predictor_learning_rates
-An optional list of floats specifying learning rates for each predictor. If provided then this supercedes ***v***. For example, if there are two predictors in ***X***, then predictor_learning_rates = [0.1, 0.2] means that all terms using the first predictor in ***X*** as a main effect will have a learning rate of 0.1 and that all terms using the second predictor in ***X*** as a main effect will have a learning rate of 0.2.
+An optional list of floats specifying learning rates for each predictor. If provided then this supercedes ***v***. For example, if there are two predictors in ***X***, then predictor_learning_rates = [0.1, 0.2] means that all terms using the first predictor in ***X*** as a main effect will have a learning rate of 0.1 and that all terms using the second predictor in ***X*** as a main effect will have a learning rate of 0.2. If ***term_type*** is "spline", then interactions use the geometric mean of the values for the two predictors.
 
 #### predictor_penalties_for_non_linearity
-An optional list of floats specifying penalties for non-linearity for each predictor. If provided then this supercedes ***penalty_for_non_linearity***. For example, if there are two predictors in ***X***, then predictor_penalties_for_non_linearity = [0.1,0.2] means that all terms using the first predictor in ***X*** as a main effect will have a penalty for non-linearity of 0.1 and that all terms using the second predictor in ***X*** as a main effect will have a penalty for non-linearity of 0.2.
+An optional list of floats specifying penalties for non-linearity for each predictor. If provided then this supercedes ***penalty_for_non_linearity***. For example, if there are two predictors in ***X***, then predictor_penalties_for_non_linearity = [0.1,0.2] means that all terms using the first predictor in ***X*** as a main effect will have a penalty for non-linearity of 0.1 and that all terms using the second predictor in ***X*** as a main effect will have a penalty for non-linearity of 0.2. If ***term_type*** is "spline", then the learning rate of an interaction is multiplied by the geometric mean of one minus the penalty for each of the two predictors.
 
 #### predictor_penalties_for_interactions
-An optional list of floats specifying interaction penalties for each predictor. If provided then this supercedes ***penalty_for_interactions***. For example, if there are two predictors in ***X***, then predictor_penalties_for_interactions = [0.1,0.2] means that all terms using the first predictor in ***X*** as a main effect will have an interaction penalty of 0.1 and that all terms using the second predictor in ***X*** as a main effect will have an interaction penalty of 0.2.
+An optional list of floats specifying interaction penalties for each predictor. If provided then this supercedes ***penalty_for_interactions***. For example, if there are two predictors in ***X***, then predictor_penalties_for_interactions = [0.1,0.2] means that all terms using the first predictor in ***X*** as a main effect will have an interaction penalty of 0.1 and that all terms using the second predictor in ***X*** as a main effect will have an interaction penalty of 0.2. If ***term_type*** is "spline", then the learning rate of an interaction is multiplied by the geometric mean of one minus the penalty for each of the two predictors.
 
 #### predictor_min_observations_in_split
 An optional list of floats specifying the minimum effective number of observations in a split for each predictor. If provided then this supercedes ***min_observations_in_split***. Values below 1.0 are interpreted as a power of the total number of training observations. For example, with 10,000 training observations, a value of `0.5` results in a minimum of `ceil(10000**0.5) = 100` observations.
+
+#### interactions_without_main_effects
+An optional list containing lists of integers. Each list specifies an interaction between two or more predictors that cannot have main effects. For example, if the first two predictors in ***X*** are coordinates, then interactions_without_main_effects = [[0,1]] means that 1) the model cannot have main effects of any of these, and that 2) interactions between them are considered from the start of training, although no main effect is in the model. The effect of the location is then described by terms that use both coordinates. The model has no main effects at all if no other predictors are found to be important enough. Notes:
+- The predictors can still interact with other predictors. Use ***interaction_constraints*** to prevent this, for example with interaction_constraints = [[0,1]].
+- With more than two predictors in a list, interactions between any two of them can be formed. Interactions between more than two also require a higher ***max_interaction_level***.
+- If ***term_type*** is "aplr" and ***monotonic_constraints_ignore_interactions*** is ***False***, then an interaction between two predictors cannot be formed if both have monotonic constraints.
+- Interactions are still limited by ***max_interactions***, ***penalty_for_interactions*** and ***boosting_steps_before_interactions_are_allowed***.
 
 
 ## Method: predict(X:Union[pd.DataFrame, FloatMatrix], cap_predictions_to_minmax_in_training:bool = True)
@@ -414,6 +453,22 @@ Used for two-way or higher-order interactions. Specifies the number of evenly sp
 #### cap_predictions_to_minmax_in_training
 If ***True*** then the values of each term are capped as in ***predict***, so that the shape is consistent with predictions. This matters for combinations of predictor values that are not in the training dataset. Use the same value as in ***predict***. Note that ***predict*** also caps the final predictions, which is not reflected here.
 
+
+## Method: get_spline_formulas()
+
+***Returns the exact formula of each spline in the model, for example for calculating predictions outside of Python. The output is a dictionary where the keys are term names and the values are DataFrames. It is empty if there are no splines in the model.***
+
+A spline consists of polynomials that each apply to a range of predictor values. Each row in a DataFrame is one such polynomial. The formulas give the values that ***calculate_terms*** returns by default, and that are used in predictions by default. To calculate the value of a spline of the predictor x:
+1. Limit x to the range from the lowest value in the column ***from*** to the highest value in the column ***to***.
+2. Use the row where from <= x <= to.
+3. Calculate z = x if ***transform_scale*** is 0. Otherwise, calculate z = asinh((x - transform_center) / transform_scale). The latter is used for predictors with long tails.
+4. Calculate d = z - origin.
+5. Calculate the value c0 + c1 * d + c2 * d^2 + c3 * d^3.
+6. Limit the value to the range from ***min_value*** to ***max_value***.
+
+DataFrames for interactions have the same columns for both predictors, with names that end with ***_1*** and ***_2*** in the same order as in the name of the term. The value is then the sum of c<i><j> * d_1^i * d_2^j for all i and j from 0 to 3, where for example ***c12*** is the coefficient for d_1 * d_2^2.
+
+The linear predictor is the intercept plus the sum of these values and the other terms multiplied by their coefficients. By default, ***predict*** also limits predictions to their range in the training data.
 
 ## Method: get_cv_error()
 

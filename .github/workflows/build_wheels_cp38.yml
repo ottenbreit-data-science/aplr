@@ -9,6 +9,8 @@ jobs:
     name: Build wheels on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
+      # Shows all platforms that have problems, instead of cancelling the others when one fails
+      fail-fast: false
       matrix:
         # macos-15 (ARM) is left out because cibuildwheel cannot test Python 3.8
         # wheels for it
@@ -21,16 +23,19 @@ jobs:
           CIBW_BUILD: "cp38-*"
           CIBW_SKIP: "*musllinux*"
           CIBW_ENVIRONMENT_MACOS: MACOSX_DEPLOYMENT_TARGET=11.0
-          CIBW_TEST_REQUIRES: pytest
+          # The plugin shows which tests failed on the summary page of the run. It needs GITHUB_ACTIONS, which is not
+          # available in the Linux containers by default.
+          CIBW_TEST_REQUIRES: pytest pytest-github-actions-annotate-failures
+          CIBW_ENVIRONMENT_PASS_LINUX: GITHUB_ACTIONS
           # Try to install sklearn when the target supports it; otherwise skip the
           # sklearn compatibility module cleanly at runtime. The same applies to
           # matplotlib and the plotting tests.
           CIBW_BEFORE_TEST: "python -m pip install scikit-learn || true; python -m pip install --only-binary=:all: matplotlib || true"
           CIBW_BEFORE_TEST_WINDOWS: "python -m pip install --only-binary=scikit-learn,scipy scikit-learn & python -m pip install --only-binary=:all: matplotlib || exit 0"
           CIBW_TEST_SOURCES: "tests"
-          CIBW_TEST_COMMAND: c++ -std=c++17 -O2 -pthread {project}/cpp/tests.cpp -o /tmp/aplr_cpp_tests && /tmp/aplr_cpp_tests && pytest {project}/tests/tests.py {project}/tests/test_sklearn_compatibility.py -q
+          CIBW_TEST_COMMAND: c++ -std=c++17 -O2 -pthread {project}/cpp/tests.cpp -o /tmp/aplr_cpp_tests && /tmp/aplr_cpp_tests && pytest {project}/tests/tests.py {project}/tests/test_sklearn_compatibility.py {project}/tests/test_splines.py {project}/tests/test_interactions.py -q
           # Commands on Windows are run by cmd, and /tmp does not exist there
-          CIBW_TEST_COMMAND_WINDOWS: c++ -std=c++17 -O2 -static {project}/cpp/tests.cpp -o aplr_cpp_tests.exe && .\aplr_cpp_tests.exe && pytest {project}/tests/tests.py {project}/tests/test_sklearn_compatibility.py -q
+          CIBW_TEST_COMMAND_WINDOWS: c++ -std=c++17 -O2 -static {project}/cpp/tests.cpp -o aplr_cpp_tests.exe && .\aplr_cpp_tests.exe && pytest {project}/tests/tests.py {project}/tests/test_sklearn_compatibility.py {project}/tests/test_splines.py {project}/tests/test_interactions.py -q
       - uses: actions/upload-artifact@v4
         with:
           name: cibw-wheels-${{ matrix.os }}-${{ strategy.job-index }}

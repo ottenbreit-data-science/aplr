@@ -37,6 +37,10 @@ parameters = {
     "penalty_for_interactions": [0.0, 0.5, 1.0],
     "min_observations_in_split": [0.3, 0.4, 0.5],
     "ridge_penalty": [0, 0.0001],
+    "term_type": [
+        "aplr",
+        "spline",
+    ],  # Piecewise linear terms or splines. The best one depends on the data.
     "loss_function": [loss_function],
     "link_function": [link_function],
     "validation_tuning_metric": ["mse"],
@@ -81,6 +85,9 @@ terms = pd.DataFrame(
         ),
     }
 )
+
+# The formula of each spline in the best model, as a dictionary with a DataFrame for each spline. Empty if term_type is "aplr" in the best model.
+spline_formulas = best_model.get_spline_formulas()
 
 # Estimated feature importance in the training data
 estimated_feature_importance = pd.DataFrame(

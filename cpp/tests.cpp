@@ -3,7 +3,11 @@
 #include <functional>
 #include <iostream>
 #include <limits>
+#include <random>
+#include <set>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include "../dependencies/eigen-3.4.0/Eigen/Dense"
@@ -11,6 +15,7 @@
 #include "APLRRegressor.h"
 #include "CppDataFrame.h"
 #include "Preprocessor.h"
+#include "Spline.h"
 #include "ThreadPool.h"
 #include "functions.h"
 #include "term.h"
@@ -1012,6 +1017,598 @@ class Tests
         check("failed fit does not influence a later fit", approximately_equal_matrix(model.predict(fixture.test), new_model.predict(fixture.test), 0.0));
     }
 
+    template <typename Callable>
+    bool throws(Callable callable)
+    {
+        try
+        {
+            callable();
+        }
+        catch (const std::exception &)
+        {
+            return true;
+        }
+        return false;
+    }
+
+    struct SplineFixture
+    {
+        MatrixXd x{400, 4}; // The last predictor has two values
+        VectorXd response{400};
+        MatrixXi folds{400, 2};
+        std::vector<std::string> labels;
+    };
+
+    // Does not use distributions from the standard library, because these differ between platforms
+    SplineFixture make_spline_fixture()
+    {
+        SplineFixture fixture;
+        std::mt19937 generator{1};
+        auto uniform = [&]()
+        { return 2.0 * static_cast<double>(generator()) / 4294967296.0 - 1.0; };
+        for (Index row = 0; row < fixture.x.rows(); ++row)
+        {
+            for (Index column = 0; column < 4; ++column)
+                fixture.x(row, column) = uniform();
+            fixture.x(row, 3) = fixture.x(row, 3) > 0.0 ? 1.0 : 0.0;
+            fixture.response[row] = std::sin(3.0 * fixture.x(row, 0)) + 2.0 * fixture.x(row, 1) * fixture.x(row, 2) + fixture.x(row, 3) + 0.1 * uniform();
+            fixture.folds(row, 0) = row % 2 ? 1 : -1;
+            fixture.folds(row, 1) = -fixture.folds(row, 0);
+            fixture.labels.push_back(fixture.response[row] > 0.5 ? "high" : "low");
+        }
+        return fixture;
+    }
+
+    APLRRegressor spline_regressor()
+    {
+        APLRRegressor model;
+        model.term_type = "spline";
+        model.m = 300;
+        model.n_jobs = 1;
+        return model;
+    }
+
+    double calculate_relative_error(const VectorXd &y, const VectorXd &predictions)
+    {
+        return (y - predictions).squaredNorm() / (y.array() - y.mean()).matrix().squaredNorm();
+    }
+
+    std::set<std::vector<size_t>> get_used_predictors(APLRRegressor &model)
+    {
+        std::set<std::vector<size_t>> output;
+        for (auto &predictors : model.get_base_predictors_in_each_unique_term_affiliation())
+        {
+            std::vector<size_t> sorted{predictors};
+            std::sort(sorted.begin(), sorted.end());
+            output.insert(sorted);
+        }
+        return output;
+    }
+
+    void spline_scales_and_bins()
+    {
+        VectorXd uniform{VectorXd::LinSpaced(101, -1.0, 1.0)};
+        check("predictor without long tails is not transformed", SplineScale(uniform).scale == 0.0 && SplineScale(uniform).transform(0.3) == 0.3);
+        const VectorXd long_tail{(8.0 * uniform).array().exp()};
+        const SplineScale scale(long_tail);
+        const VectorXd transformed{scale.transform(long_tail)};
+        bool is_inverted{true};
+        for (Index i = 0; i < long_tail.size(); ++i)
+            is_inverted = is_inverted && std::fabs(scale.transform_back(transformed[i]) / long_tail[i] - 1.0) < 1e-8;
+        check("predictor with a long tail is transformed", scale.scale > 0.0);
+        check("transformation can be inverted", is_inverted);
+        check("transformation is increasing", (transformed.tail(100) - transformed.head(100)).minCoeff() > 0.0);
+
+        VectorXd x(6), weights(6);
+        x << 3.0, 1.0, 2.0, 1.0, 3.0, 2.0;
+        weights.setOnes();
+        const SplineBins bins(x, weights, 10);
+        check("each distinct value gets a spline bin", bins.size() == 3 && bins.bin_of_row == std::vector<int>{2, 0, 1, 0, 2, 1} && bins.mean_value == Vector3d(1.0, 2.0, 3.0));
+        const SplineBins few_bins(uniform, VectorXd::Ones(101), 10);
+        check("number of spline bins is limited", few_bins.size() == 10 && few_bins.min_value == -1.0 && few_bins.max_value == 1.0);
+        weights[2] = 3.0;
+        x[5] = 3.0;
+        // Rows with the values 1 and 2 are merged only when there are too few bins
+        const SplineBins two_bins(x, weights, 2);
+        check("spline bins use weighted means", two_bins.size() == 2 && std::fabs(two_bins.mean_value[0] * 5.0 + two_bins.mean_value[1] * 3.0 - 17.0) < 1e-9);
+    }
+
+    // Compares with a calculation that uses dense matrices
+    void smoothing_spline_solver()
+    {
+        const Index size{40};
+        VectorXd knots(size), weights(size), response(size);
+        for (Index i = 0; i < size; ++i)
+        {
+            knots[i] = static_cast<double>(i) + 0.3 * std::sin(static_cast<double>(i));
+            weights[i] = 1.0 + static_cast<double>(i % 3);
+            response[i] = std::sin(0.2 * knots[i]) + 0.3 * std::cos(5.0 * static_cast<double>(i));
+        }
+        weights /= weights.sum();
+        const double range{knots[size - 1] - knots[0]};
+        const VectorXd h{(knots.tail(size - 1) - knots.head(size - 1)) / range};
+        MatrixXd q{MatrixXd::Zero(size, size - 2)}, r{MatrixXd::Zero(size - 2, size - 2)};
+        for (Index i = 0; i < size - 2; ++i)
+        {
+            q(i, i) = 1.0 / h[i];
+            q(i + 1, i) = -1.0 / h[i] - 1.0 / h[i + 1];
+            q(i + 2, i) = 1.0 / h[i + 1];
+            r(i, i) = (h[i] + h[i + 1]) / 3.0;
+            if (i + 1 < size - 2)
+                r(i, i + 1) = r(i + 1, i) = h[i + 1] / 6.0;
+        }
+        const MatrixXd penalty_matrix{q * r.partialPivLu().solve(MatrixXd(q.transpose()))};
+
+        SmoothingSplineSolver solver(knots);
+        for (double degrees_of_freedom : {1.5, 3.0, 12.0})
+        {
+            const double penalty{find_spline_penalty(degrees_of_freedom + 1.0, [&](double value)
+                                                     {
+                solver.factorize(weights, value);
+                return solver.calculate_degrees_of_freedom(value); })};
+            solver.factorize(weights, penalty);
+            solver.solve(response, weights, penalty);
+            const MatrixXd system{MatrixXd(weights.asDiagonal()) + penalty * penalty_matrix};
+            const MatrixXd smoother{system.partialPivLu().solve(MatrixXd(weights.asDiagonal()))};
+            check("smoothing spline has the wanted degrees of freedom", std::fabs(smoother.trace() - degrees_of_freedom - 1.0) < 1e-5);
+            check("smoothing spline is the same as with dense matrices", approximately_equal_matrix(solver.fitted, smoother * response, 1e-7));
+            check("second derivatives of smoothing spline are consistent", approximately_equal_matrix(solver.second_derivatives, calculate_second_derivatives(knots, solver.fitted), 1e-7));
+        }
+        bool too_few_knots_fail{throws([]
+                                       { SmoothingSplineSolver(VectorXd::LinSpaced(2, 0.0, 1.0)); })};
+        check("smoothing spline needs three knots", too_few_knots_fail);
+    }
+
+    void tensor_spline_solver()
+    {
+        const VectorXd bins{VectorXd::LinSpaced(30, -1.0, 1.0)};
+        const TensorMargin margin(bins, 8, -1.0, 1.0);
+        check("tensor margin limits the number of knots", margin.knots.size() == 8 && margin.basis.rows() == 30 && margin.basis.cols() == 8);
+        check("tensor margin represents linear effects", approximately_equal_matrix(margin.basis * margin.knots, bins) && margin.penalty.norm() > 0.0 && (margin.penalty * margin.knots).norm() < 1e-8 * margin.penalty.norm());
+
+        const MatrixXd weights{MatrixXd::Constant(30, 30, 1.0 / 900.0)};
+        const MatrixXd surface{bins * bins.transpose()};
+        const TensorSplineSolver solver(margin, margin, weights, 6.0, 0.0);
+        check("tensor spline solver is valid", solver.is_valid);
+        if (!solver.is_valid)
+            return;
+        // Products of linear effects are not penalized
+        const MatrixXd fitted{margin.basis * solver.fit(margin, margin, surface.cwiseProduct(weights)) * margin.basis.transpose()};
+        check("tensor spline represents products of linear effects", approximately_equal_matrix(fitted, surface, 1e-4));
+        double trace{0.0};
+        for (Index i = 0; i < 30; ++i)
+            for (Index j = 0; j < 30; ++j)
+            {
+                MatrixXd response{MatrixXd::Zero(30, 30)};
+                response(i, j) = weights(i, j);
+                trace += margin.basis.row(i) * solver.fit(margin, margin, response) * margin.basis.row(j).transpose();
+            }
+        check("tensor spline has the wanted degrees of freedom", std::fabs(trace - 7.0) < 0.01);
+        check("tensor spline solver without weights is not valid", !TensorSplineSolver(margin, margin, MatrixXd::Zero(30, 30), 6.0, 0.0).is_valid);
+
+        const TensorMargin constant{TensorMargin::constant()};
+        const VectorXd wave{(3.0 * bins.array()).sin()};
+        const TensorSplineSolver main_effect(margin, constant, MatrixXd::Constant(30, 1, 1.0 / 30.0), 5.0, 0.0);
+        MatrixXd values{main_effect.fit(margin, constant, wave / 30.0)};
+        check("fit without constraint is not monotonic", (margin.slopes * values).minCoeff() < -1e-3);
+        ActiveConstraints active;
+        main_effect.make_monotonic(margin, constant, 1, 0, MatrixXd::Zero(8, 1), active, values);
+        check("fit with constraint is monotonic", (margin.slopes * values).minCoeff() > -1e-9 && values(7, 0) > values(0, 0));
+    }
+
+    void spline_regression()
+    {
+        const SplineFixture fixture{make_spline_fixture()};
+        APLRRegressor model{spline_regressor()};
+        model.fit(fixture.x, fixture.response, VectorXd(0), {"a", "b", "c", "d"}, fixture.folds);
+        const VectorXd predictions{model.predict(fixture.x)};
+        check("spline model has terms", model.terms.size() > 0);
+        check("spline model fits the data", calculate_relative_error(fixture.response, predictions) < 0.03);
+        const auto used_predictors = get_used_predictors(model);
+        check("spline model finds the effects", used_predictors.count({0}) == 1 && used_predictors.count({1, 2}) == 1 && used_predictors.count({3}) == 1);
+        check("spline model has one term for each effect", used_predictors.size() == model.terms.size());
+        bool kinds_are_correct{true};
+        for (auto &term : model.terms)
+            kinds_are_correct = kinds_are_correct && (term.spline ? (term.spline->is_interaction() == (term.get_interaction_level() == 1)) : (term.base_term == 3 && term.get_interaction_level() == 0));
+        check("only predictors with two values have ordinary coefficients", kinds_are_correct);
+
+        const VectorXd sum_of_contributions{model.calculate_local_term_contribution(fixture.x).rowwise().sum()};
+        check("spline predictions are the intercept plus contributions", approximately_equal_matrix(model.predict(fixture.x, false), (sum_of_contributions.array() + model.get_intercept()).matrix(), 1e-8));
+
+        // The formulas give the same values as the splines
+        bool formulas_are_correct{true};
+        for (auto &term : model.terms)
+        {
+            if (!term.spline)
+                continue;
+            const MatrixXd pieces{term.spline->calculate_pieces()};
+            const VectorXd values{term.calculate(fixture.x)};
+            const bool is_interaction{term.spline->is_interaction()};
+            for (Index row = 0; row < 50; ++row)
+            {
+                const double x1{fixture.x(row, term.base_term)};
+                const double x2{is_interaction ? fixture.x(row, term.given_terms[0].base_term) : 0.0};
+                bool is_found{false};
+                for (Index piece = 0; piece < pieces.rows() && !is_found; ++piece)
+                {
+                    const RowVectorXd p{pieces.row(piece)};
+                    is_found = p[0] <= x1 && x1 <= p[1] && (!is_interaction || (p[5] <= x2 && x2 <= p[6]));
+                    if (!is_found)
+                        continue;
+                    const double d1{x1 - p[4]}, d2{is_interaction ? x2 - p[9] : 0.0}; // No predictor has a long tail
+                    double value{0.0};
+                    for (int i = 0; i < 4; ++i)
+                        for (int j = 0; j < (is_interaction ? 4 : 1); ++j)
+                            value += p[is_interaction ? 10 + 4 * i + j : 5 + i] * std::pow(d1, i) * std::pow(d2, j);
+                    formulas_are_correct = formulas_are_correct && std::fabs(value - values[row]) < 1e-8;
+                }
+                formulas_are_correct = formulas_are_correct && is_found;
+            }
+        }
+        check("spline formulas give the values of the terms", formulas_are_correct);
+
+        APLRRegressor copied(model);
+        APLRRegressor assigned;
+        assigned = model;
+        check("copies of spline models are identical", approximately_equal_matrix(copied.predict(fixture.x), predictions, 0.0) && approximately_equal_matrix(assigned.predict(fixture.x), predictions, 0.0) && assigned.term_type == "spline");
+        APLRRegressor with_threads{spline_regressor()};
+        with_threads.n_jobs = 3;
+        with_threads.fit(fixture.x, fixture.response, VectorXd(0), {"a", "b", "c", "d"}, fixture.folds);
+        check("threads do not change spline models", approximately_equal_matrix(with_threads.predict(fixture.x), predictions, 0.0));
+    }
+
+    void spline_options()
+    {
+        const SplineFixture fixture{make_spline_fixture()};
+        auto fit = [&](APLRRegressor &model, const std::vector<int> &monotonic_constraints = {}, const std::vector<std::vector<size_t>> &interaction_constraints = {})
+        { model.fit(fixture.x, fixture.response, VectorXd(0), {}, fixture.folds, {}, monotonic_constraints, VectorXi(0), interaction_constraints); };
+        auto get_interactions = [&](APLRRegressor &model)
+        {
+            size_t interactions{0};
+            for (auto &predictors : get_used_predictors(model))
+                interactions += predictors.size() == 2;
+            return interactions;
+        };
+        check("splines are not used by default", APLRRegressor().term_type == "aplr" && APLRClassifier().term_type == "aplr");
+        check("default degrees of freedom", APLRRegressor().spline_degrees_of_freedom == 3.0 && APLRRegressor().interaction_degrees_of_freedom == 6.0 && APLRClassifier().spline_degrees_of_freedom == 3.0 && APLRClassifier().interaction_degrees_of_freedom == 6.0);
+
+        APLRRegressor model{spline_regressor()};
+        fit(model);
+        const VectorXd predictions{model.predict(fixture.x)};
+        model.max_interaction_level = 3;
+        fit(model);
+        check("higher interaction levels give the same spline model", approximately_equal_matrix(model.predict(fixture.x), predictions, 0.0));
+        model.max_interaction_level = 0;
+        fit(model);
+        check("spline model without interactions", get_interactions(model) == 0 && model.terms.size() > 0);
+        model = spline_regressor();
+        model.max_interactions = 1;
+        fit(model);
+        check("max_interactions limits spline models", get_interactions(model) == 1);
+        model = spline_regressor();
+        model.max_terms = 2;
+        fit(model);
+        check("max_terms limits spline models", model.terms.size() == 2);
+        model = spline_regressor();
+        fit(model, {}, {{0, 1}, {2, 3}});
+        const auto used_predictors = get_used_predictors(model);
+        check("interaction constraints apply to splines", used_predictors.count({1, 2}) == 0 && used_predictors.count({0, 2}) == 0 && used_predictors.count({0, 3}) == 0 && used_predictors.count({1, 3}) == 0);
+
+        model = spline_regressor();
+        fit(model, {1, 0, 0, 0});
+        bool is_monotonic{true};
+        for (Index row = 0; row < 20; ++row)
+        {
+            MatrixXd line{fixture.x.row(row).replicate(200, 1)};
+            line.col(0) = VectorXd::LinSpaced(200, -1.2, 1.2);
+            const VectorXd effect{model.predict(line)};
+            is_monotonic = is_monotonic && (effect.tail(199) - effect.head(199)).minCoeff() >= -1e-9;
+        }
+        check("monotonic constraints apply to splines", is_monotonic && model.terms.size() > 0);
+
+        double lowest_curvature{std::numeric_limits<double>::infinity()};
+        bool is_smoother{true};
+        for (double degrees_of_freedom : {12.0, 3.0, 1.2})
+        {
+            model = spline_regressor();
+            model.m = 1; // Early stopping would otherwise adjust to the degrees of freedom
+            model.max_interaction_level = 0;
+            model.spline_degrees_of_freedom = degrees_of_freedom;
+            fit(model);
+            check("first spline is found", model.terms.size() == 1 && model.terms[0].spline);
+            if (model.terms.empty() || !model.terms[0].spline)
+                return;
+            const double curvature{model.terms[0].spline->d2.norm()};
+            is_smoother = is_smoother && curvature < lowest_curvature;
+            lowest_curvature = curvature;
+        }
+        check("fewer degrees of freedom give smoother splines", is_smoother);
+
+        for (int option = 0; option < 2; ++option)
+        {
+            model = spline_regressor();
+            (option == 0 ? model.num_first_steps_with_linear_effects_only : model.boosting_steps_before_interactions_are_allowed) = 20;
+            fit(model);
+            check("spline model can start with simple effects", calculate_relative_error(fixture.response, model.predict(fixture.x)) < 0.04);
+            model.m = 20;
+            fit(model);
+            bool is_simple{get_interactions(model) == 0 && model.terms.size() > 0};
+            for (auto &term : model.terms)
+                is_simple = is_simple && (option == 1 || !term.spline);
+            check("only simple effects are used in the first spline steps", is_simple);
+        }
+
+        model = spline_regressor();
+        model.num_first_steps_with_linear_effects_only = 20;
+        fit(model);
+        std::set<size_t> main_effects;
+        bool effects_are_merged{true};
+        for (auto &term : model.terms)
+            effects_are_merged = effects_are_merged && (term.get_interaction_level() > 0 || main_effects.insert(term.base_term).second);
+        check("a predictor does not have both a linear effect and a spline", effects_are_merged && main_effects.count(0) == 1);
+
+        const VectorXd positive_response{(0.5 * fixture.response.array()).exp()};
+        for (const std::string loss : {"mae", "huber", "poisson", "gamma", "tweedie"})
+        {
+            model = spline_regressor();
+            model.loss_function = loss;
+            model.link_function = loss == "mae" || loss == "huber" ? "identity" : "log";
+            model.fit(fixture.x, positive_response, VectorXd(0), {}, fixture.folds);
+            check("spline model with loss " + loss, calculate_relative_error(positive_response, model.predict(fixture.x)) < 0.1);
+        }
+
+        model = spline_regressor();
+        model.time_limit = 0.0;
+        fit(model);
+        check("time limit applies to splines", model.get_optimal_m() == 1);
+
+        std::vector<std::pair<std::string, std::function<void(APLRRegressor &)>>> invalid{
+            {"term_type", [](APLRRegressor &m)
+             { m.term_type = "unknown"; }},
+            {"interaction_knots", [](APLRRegressor &m)
+             { m.interaction_knots = 1; }},
+            {"spline_degrees_of_freedom", [](APLRRegressor &m)
+             { m.spline_degrees_of_freedom = 0.9; }},
+            {"interaction_degrees_of_freedom", [](APLRRegressor &m)
+             { m.interaction_degrees_of_freedom = std::numeric_limits<double>::quiet_NaN(); }}};
+        for (auto &parameter : invalid)
+            check("invalid " + parameter.first + " is rejected", throws([&]
+                                                                        {
+                APLRRegressor invalid_model{spline_regressor()};
+                parameter.second(invalid_model);
+                fit(invalid_model); }));
+        check("prioritized predictors are rejected for splines", throws([&]
+                                                                        { spline_regressor().fit(fixture.x, fixture.response, VectorXd(0), {}, fixture.folds, {0}); }));
+    }
+
+    void spline_classification()
+    {
+        const SplineFixture fixture{make_spline_fixture()};
+        APLRClassifier model;
+        model.term_type = "spline";
+        model.m = 300;
+        model.n_jobs = 1;
+        model.fit(fixture.x, fixture.labels, VectorXd(0), {}, fixture.folds);
+        const auto predictions = model.predict(fixture.x);
+        size_t correct{0};
+        for (size_t row = 0; row < predictions.size(); ++row)
+            correct += predictions[row] == fixture.labels[row];
+        check("spline classifier fits the data", correct > 380);
+        APLRRegressor logit_model{model.get_logit_model("high")};
+        bool has_splines{false};
+        for (auto &term : logit_model.terms)
+            has_splines = has_splines || term.spline;
+        check("logit model has splines", has_splines && logit_model.term_type == "spline");
+        APLRClassifier copied(model);
+        check("copies of spline classifiers are identical", approximately_equal_matrix(copied.predict_class_probabilities(fixture.x), model.predict_class_probabilities(fixture.x), 0.0));
+    }
+
+    void interactions_without_main_effects()
+    {
+        const SplineFixture fixture{make_spline_fixture()};
+        for (const std::string term_type : {"aplr", "spline"})
+        {
+            auto fit = [&](APLRRegressor &model, const std::vector<std::vector<size_t>> &interactions, const std::vector<std::vector<size_t>> &interaction_constraints = {})
+            { model.fit(fixture.x, fixture.response, VectorXd(0), {}, fixture.folds, {}, {}, VectorXi(0), interaction_constraints, MatrixXd(0, 0), {}, {}, {}, {}, interactions); };
+            APLRRegressor model{spline_regressor()};
+            model.term_type = term_type;
+            fit(model, {{2, 1}});
+            const auto used_predictors = get_used_predictors(model);
+            check("excluded main effects are not used, " + term_type, used_predictors.count({1}) == 0 && used_predictors.count({2}) == 0);
+            check("interaction without main effects is used, " + term_type, used_predictors.count({1, 2}) == 1 && used_predictors.count({0}) == 1);
+            check("model with excluded main effects fits the data, " + term_type, calculate_relative_error(fixture.response, model.predict(fixture.x)) < 0.05);
+            for (const std::vector<size_t> &invalid : {std::vector<size_t>{}, {1}, {1, 1}, {0, 4}})
+                check("invalid interaction without main effects is rejected, " + term_type, throws([&]
+                                                                                                   { fit(model, {invalid}); }));
+            check("interaction that constraints do not allow is rejected, " + term_type, throws([&]
+                                                                                                { fit(model, {{0, 1}}, {{0, 2}}); }));
+            model.max_interaction_level = 0;
+            check("interactions without main effects need interactions, " + term_type, throws([&]
+                                                                                              { fit(model, {{0, 1}}); }));
+        }
+    }
+
+    // Changes in 10.28.0
+    void training_does_not_depend_on_levels()
+    {
+        SplineFixture fixture{make_spline_fixture()};
+        const VectorXd weights{(fixture.x.col(1).array() + 1.5).matrix()};
+        MatrixXi one_fold{fixture.folds.col(0)};
+        double weight_sum{0.0}, weighted_sum{0.0};
+        std::vector<double> training_response;
+        for (Index row = 0; row < 400; ++row)
+            if (one_fold(row, 0) == 1)
+            {
+                weight_sum += weights[row];
+                weighted_sum += weights[row] * fixture.response[row];
+                training_response.push_back(fixture.response[row]);
+            }
+        std::sort(training_response.begin(), training_response.end());
+        for (const std::string loss : {"mse", "mae", "quantile"})
+        {
+            APLRRegressor model;
+            model.m = 1;
+            model.v = 1e-9; // So that the first boosting step has practically no effect
+            model.n_jobs = 1;
+            model.loss_function = loss;
+            model.quantile = 0.8;
+            model.fit(fixture.x, fixture.response, loss == "mse" ? weights : VectorXd(0), {}, one_fold);
+            const double level{model.predict(fixture.x, false).mean()};
+            const size_t position{loss == "mae" ? size_t{100} : size_t{160}};
+            check("training starts from a suitable level, " + loss,
+                  loss == "mse" ? std::fabs(level - weighted_sum / weight_sum) < 1e-6 : (level >= training_response[position - 2] - 1e-6 && level <= training_response[position + 1] + 1e-6));
+        }
+
+        fixture.x = (fixture.x.array() * 1024.0).round() / 1024.0; // So that numbers are not rounded when adding a constant
+        APLRRegressor model;
+        model.m = 100;
+        model.n_jobs = 1;
+        model.max_interaction_level = 0; // The values of interactions depend on the levels of predictors
+        model.fit(fixture.x, fixture.response, VectorXd(0), {}, fixture.folds);
+        MatrixXd moved{fixture.x};
+        moved.leftCols(3).array() += 4096.0;
+        APLRRegressor moved_model;
+        moved_model.m = 100;
+        moved_model.n_jobs = 1;
+        moved_model.max_interaction_level = 0;
+        moved_model.fit(moved, fixture.response, VectorXd(0), {}, fixture.folds);
+        // Exact equality cannot be expected, because of rounding errors
+        check("predictors far from zero are as easy to use", std::fabs(moved_model.get_cv_error() / model.get_cv_error() - 1.0) < 0.1);
+    }
+
+    // Changes in 10.29.0
+    void capping_and_validation_of_input()
+    {
+        const SplineFixture fixture{make_spline_fixture()};
+        check("default number of boosting steps", APLRRegressor().m == 10000 && APLRClassifier().m == 10000);
+        for (const std::string term_type : {"aplr", "spline"})
+        {
+            APLRRegressor model{spline_regressor()};
+            model.term_type = term_type;
+            model.fit(fixture.x, fixture.response, VectorXd(0), {}, fixture.folds);
+            const MatrixXd in_training{model.calculate_terms(fixture.x)};
+            MatrixXd extreme{fixture.x};
+            extreme.leftCols(3) *= 5.0;
+            const MatrixXd capped{model.calculate_terms(extreme)};
+            const MatrixXd not_capped{model.calculate_terms(extreme, false)};
+            const ArrayXd lowest{in_training.colwise().minCoeff().transpose()}, highest{in_training.colwise().maxCoeff().transpose()};
+            check("terms do not extrapolate, " + term_type, (capped.colwise().minCoeff().transpose().array() >= lowest - 1e-9).all() && (capped.colwise().maxCoeff().transpose().array() <= highest + 1e-9).all());
+            check("terms can extrapolate, " + term_type, (not_capped.colwise().maxCoeff().transpose().array() > highest + 1e-3).any());
+            check("capping has no effect on training data, " + term_type, approximately_equal_matrix(in_training, model.calculate_terms(fixture.x, false), 1e-9));
+            check("too few names are rejected, " + term_type, throws([&]
+                                                                     { model.set_term_names({"a"}); }));
+
+            model.time_limit = std::numeric_limits<double>::infinity();
+            const VectorXd predictions{model.predict(fixture.x)};
+            model.fit(fixture.x, fixture.response, VectorXd(0), {}, fixture.folds);
+            check("infinite time limit has no effect, " + term_type, approximately_equal_matrix(model.predict(fixture.x), predictions, 0.0));
+            check("only zero weights are rejected, " + term_type, throws([&]
+                                                                         { model.fit(fixture.x, fixture.response, VectorXd::Zero(400)); }));
+            model.preprocess = false;
+            check("invalid interaction constraint is rejected, " + term_type, throws([&]
+                                                                                     { model.fit(fixture.x, fixture.response, VectorXd(0), {}, fixture.folds, {}, {}, VectorXi(0), {{0, 4}}); }));
+        }
+
+        // Terms have no limits during training and in models that were saved by versions before 10.29.0
+        Term without_limits(0);
+        check("terms without limits are not capped", std::isnan(without_limits.min_value_in_training) && approximately_equal_matrix(without_limits.calculate(fixture.x, true), fixture.x.col(0), 0.0));
+        without_limits.max_value_in_training = 0.5;
+        check("terms can have only one limit", approximately_equal_matrix(without_limits.calculate(fixture.x, true), fixture.x.col(0).cwiseMin(0.5), 0.0));
+
+        VectorXi group(400);
+        VectorXd weights{VectorXd::Ones(400)};
+        for (Index row = 0; row < 400; ++row)
+        {
+            group[row] = static_cast<int>(row / 2 % 5);
+            if (group[row] == 3)
+                weights[row] = 0.0;
+        }
+        for (const std::string loss : {"group_mse", "group_mse_cycle"})
+        {
+            APLRRegressor model;
+            model.m = 100;
+            model.n_jobs = 1;
+            model.loss_function = loss;
+            model.validation_tuning_metric = loss == "group_mse_cycle" ? "mse" : "default";
+            model.fit(fixture.x, fixture.response, weights, {}, fixture.folds, {}, {}, group);
+            check("group without weight can be used with " + loss, model.terms.size() > 0 && std::isfinite(model.get_cv_error()));
+        }
+        APLRRegressor zero_bins;
+        zero_bins.m = 20;
+        zero_bins.n_jobs = 1;
+        zero_bins.validation_tuning_metric = "group_mse_by_prediction";
+        zero_bins.group_mse_by_prediction_bins = 0;
+        zero_bins.fit(fixture.x, fixture.response);
+        check("zero bins in tuning metric does not fail", !matrix_has_nan_or_infinite_elements(zero_bins.predict(fixture.x)));
+
+        const VectorXd positive_response{fixture.response.array().exp()};
+        const std::vector<std::tuple<std::string, std::string, double>> cases{std::make_tuple("mse", "log", 1.5), std::make_tuple("tweedie", "log", 2.5), std::make_tuple("gamma", "identity", 1.5), std::make_tuple("negative_binomial", "log", 0.5), std::make_tuple("exponential_power", "identity", 0.9)};
+        for (auto &loss : cases)
+        {
+            APLRRegressor model;
+            model.m = 200;
+            model.n_jobs = 1;
+            model.loss_function = std::get<0>(loss);
+            model.link_function = std::get<1>(loss);
+            model.dispersion_parameter = std::get<2>(loss);
+            model.fit(fixture.x, positive_response, VectorXd(0), {}, fixture.folds);
+            check("training does not diverge with " + model.loss_function + " and " + model.link_function, model.terms.size() > 0 && calculate_relative_error(positive_response, model.predict(fixture.x)) < 0.9);
+        }
+
+        // Custom functions get the response on its original scale when the link is log
+        double highest_response{0.0};
+        APLRRegressor custom;
+        custom.m = 20;
+        custom.n_jobs = 1;
+        custom.loss_function = "custom_function";
+        custom.link_function = "log";
+        custom.calculate_custom_loss_function = calculate_custom_loss;
+        custom.calculate_custom_hessian_function = calculate_custom_hessian;
+        custom.calculate_custom_negative_gradient_function = [&](const VectorXd &y, const VectorXd &predictions, const VectorXi &, const MatrixXd &)
+        {
+            highest_response = std::max(highest_response, y.maxCoeff());
+            return VectorXd(y - predictions);
+        };
+        custom.fit(fixture.x, 100.0 * positive_response, VectorXd(0), {}, fixture.folds);
+        check("custom functions get the original response", std::fabs(highest_response / (100.0 * positive_response.maxCoeff()) - 1.0) < 1e-9);
+    }
+
+    // Arguments to the classifier refer to the original columns, also when preprocessing adds columns
+    void classifier_arguments_with_preprocessing()
+    {
+        const SplineFixture fixture{make_spline_fixture()};
+        std::vector<double> with_missing, signal;
+        std::vector<std::string> category;
+        for (Index row = 0; row < 400; ++row)
+        {
+            with_missing.push_back(row % 9 == 0 ? std::numeric_limits<double>::quiet_NaN() : fixture.x(row, 1));
+            category.push_back(fixture.x(row, 3) > 0.0 ? "u" : "v");
+            signal.push_back(fixture.x(row, 0));
+        }
+        CppDataFrame frame;
+        frame.add_column("missing", std::move(with_missing));
+        frame.add_column("category", std::move(category));
+        frame.add_column("signal", std::move(signal));
+        for (const std::string term_type : {"aplr", "spline"})
+        {
+            APLRClassifier model;
+            model.term_type = term_type;
+            model.m = 100;
+            model.n_jobs = 1;
+            model.fit(frame, fixture.labels, VectorXd(0), {}, fixture.folds, {}, {}, {{0}, {1}, {2}}, {0.0, 0.0, 0.5});
+            APLRRegressor logit_model{model.get_logit_model("high")};
+            bool only_uses_signal{logit_model.terms.size() > 0};
+            for (auto &affiliation : logit_model.get_term_affiliations())
+                only_uses_signal = only_uses_signal && affiliation == "signal";
+            check("classifier arguments refer to the original columns, " + term_type, only_uses_signal);
+            const MatrixXd probabilities{model.predict_class_probabilities(frame)};
+            const size_t column{model.get_categories()[0] == "high" ? size_t{0} : size_t{1}};
+            check("logit model accepts the same data as the classifier, " + term_type, approximately_equal_matrix(logit_model.predict(frame), probabilities.col(column), 1e-9));
+            APLRRegressor other_model{model.get_logit_model("low")};
+            check("logit models are consistent for two categories, " + term_type, approximately_equal_matrix((logit_model.get_cv_validation_predictions(0) + other_model.get_cv_validation_predictions(0)), VectorXd::Ones(logit_model.get_cv_y(0).size()), 1e-9) && approximately_equal_matrix(logit_model.get_cv_y(0) + other_model.get_cv_y(0), VectorXd::Ones(logit_model.get_cv_y(0).size())));
+        }
+    }
+
 public:
     int run()
     {
@@ -1053,6 +1650,26 @@ public:
              { time_limit_behavior(); });
         test("memory safety", [this]
              { memory_safety(); });
+        test("spline scales and bins", [this]
+             { spline_scales_and_bins(); });
+        test("smoothing spline solver", [this]
+             { smoothing_spline_solver(); });
+        test("tensor spline solver", [this]
+             { tensor_spline_solver(); });
+        test("spline regression", [this]
+             { spline_regression(); });
+        test("spline options", [this]
+             { spline_options(); });
+        test("spline classification", [this]
+             { spline_classification(); });
+        test("interactions without main effects", [this]
+             { interactions_without_main_effects(); });
+        test("training does not depend on levels", [this]
+             { training_does_not_depend_on_levels(); });
+        test("capping and validation of input", [this]
+             { capping_and_validation_of_input(); });
+        test("classifier arguments with preprocessing", [this]
+             { classifier_arguments_with_preprocessing(); });
         std::cout << "Passed " << passed << " checks; failed " << failed << " checks.\n";
         return failed == 0 ? 0 : 1;
     }

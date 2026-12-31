@@ -2,16 +2,21 @@
 **Automatic Piecewise Linear Regression**
 
 ## About
-APLR allows you to build predictive and interpretable regression or classification machine learning models in Python, using the Automatic Piecewise Linear Regression (APLR) methodology developed by Mathias von Ottenbreit. APLR often rivals tree-based methods in predictive accuracy, while offering smoother, more interpretable predictions. 
+APLR allows you to build predictive and interpretable regression or classification machine learning models in Python, using the Automatic Piecewise Linear Regression (APLR) methodology developed by Mathias von Ottenbreit. APLR often rivals tree-based methods in predictive accuracy, while offering smoother, more interpretable predictions.
+
+Models can consist of two types of terms, chosen with the `term_type` parameter:
+- **Piecewise linear terms** (`"aplr"`, the default), as in the published article.
+- **Splines** (`"spline"`), which give smooth effects and usually far fewer terms. How smooth they are depends mostly on `spline_degrees_of_freedom` and `interaction_degrees_of_freedom`. Try lower values if the effects are too wiggly.
+
+Which type predicts best depends on the data. `APLRTuner` tries both by default.
 
 ## Documentation
 **Resources:**
 - [Presentation and guides](https://github.com/ottenbreit-data-science/aplr/tree/main/documentation)
 - [Examples](https://github.com/ottenbreit-data-science/aplr/tree/main/examples)
 - [Published Article](https://rdcu.be/dz7bF)
-- [Medium Article](https://medium.com/@ottenbreitdatascience/beyond-black-boxes-high-performance-regression-with-automatic-piecewise-linear-regression-aplr-550fe142160e)
 
-*Note: APLR has been updated with additional functionality since the article was published.*
+*Note: APLR has been updated with additional functionality since the article was published, including splines. See the [changelog](https://github.com/ottenbreit-data-science/aplr/blob/main/CHANGELOG.md).*
 
 **API Reference:**
 - [Regression](https://github.com/ottenbreit-data-science/aplr/blob/main/API_REFERENCE_FOR_REGRESSION.md)

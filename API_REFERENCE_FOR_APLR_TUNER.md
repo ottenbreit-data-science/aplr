@@ -1,11 +1,11 @@
 # APLRTuner
 
-## class aplr.APLRTuner(parameters: Dict[str, List[Any]] = {"m": [10000], "v": [0.5], "max_interaction_level": [1], "penalty_for_interactions": [0.0, 0.5, 1.0], "min_observations_in_split": [0.3, 0.4, 0.5], "ridge_penalty": [0, 0.0001]}, is_regressor: bool = True, sequential_tuning: bool = False)
+## class aplr.APLRTuner(parameters: Dict[str, List[Any]] = {"m": [10000], "v": [0.5], "max_interaction_level": [1], "penalty_for_interactions": [0.0, 0.5, 1.0], "min_observations_in_split": [0.3, 0.4, 0.5], "ridge_penalty": [0, 0.0001], "term_type": ["aplr", "spline"]}, is_regressor: bool = True, sequential_tuning: bool = False)
 
 ### Constructor parameters
 
-#### parameters (default = {"m": [10000], "v": [0.5], "max_interaction_level": [1], "penalty_for_interactions": [0.0, 0.5, 1.0], "min_observations_in_split": [0.3, 0.4, 0.5], "ridge_penalty": [0, 0.0001]})
-A dictionary where keys are parameter names and values are lists of parameter settings to try.
+#### parameters (default = {"m": [10000], "v": [0.5], "max_interaction_level": [1], "penalty_for_interactions": [0.0, 0.5, 1.0], "min_observations_in_split": [0.3, 0.4, 0.5], "ridge_penalty": [0, 0.0001], "term_type": ["aplr", "spline"]})
+A dictionary where keys are parameter names and values are lists of parameter settings to try. By default, models with piecewise linear terms and models with splines are both trained, and the best model can be of either type. Use ***"term_type": ["aplr"]*** to only get piecewise linear terms, for example if ***prioritized_predictors_indexes*** is provided to ***fit***, since splines do not support it. Combinations that would give identical spline models are only trained once, with the first of the values. These are combinations that only differ in ***ridge_penalty***, or in ***max_interaction_level*** when it is 1 or higher. For splines, consider also tuning ***spline_degrees_of_freedom*** and ***interaction_degrees_of_freedom***, which decide how smooth the effects are. Do this in a separate search with ***"term_type": ["spline"]***, since these parameters have no effect on piecewise linear terms.
 
 #### is_regressor (default = True)
 Whether you want to use APLRRegressor (True) or APLRClassifier (False).

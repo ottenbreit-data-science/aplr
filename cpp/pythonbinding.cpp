@@ -155,22 +155,24 @@ PYBIND11_MODULE(aplr_cpp, m)
              py::arg("calculate_custom_hessian_function") = empty_calculate_custom_hessian_function,
              py::arg("calculate_custom_differentiate2_predictions_wrt_linear_predictor_function") = empty_calculate_custom_differentiate2_predictions_wrt_linear_predictor_function,
              py::arg("time_limit") = std::numeric_limits<double>::quiet_NaN())
-        .def("fit", py::overload_cast<const Eigen::MatrixXd &, const Eigen::VectorXd &, const Eigen::VectorXd &, const std::vector<std::string> &, const Eigen::MatrixXi &, const std::vector<size_t> &, const std::vector<int> &, const Eigen::VectorXi &, const std::vector<std::vector<size_t>> &, const Eigen::MatrixXd &, const std::vector<double> &, const std::vector<double> &, const std::vector<double> &, const std::vector<double> &>(&APLRRegressor::fit), py::arg("X"), py::arg("y"), py::arg("sample_weight") = VectorXd(0), py::arg("X_names") = std::vector<std::string>(),
+        .def("fit", py::overload_cast<const Eigen::MatrixXd &, const Eigen::VectorXd &, const Eigen::VectorXd &, const std::vector<std::string> &, const Eigen::MatrixXi &, const std::vector<size_t> &, const std::vector<int> &, const Eigen::VectorXi &, const std::vector<std::vector<size_t>> &, const Eigen::MatrixXd &, const std::vector<double> &, const std::vector<double> &, const std::vector<double> &, const std::vector<double> &, const std::vector<std::vector<size_t>> &>(&APLRRegressor::fit), py::arg("X"), py::arg("y"), py::arg("sample_weight") = VectorXd(0), py::arg("X_names") = std::vector<std::string>(),
              py::arg("cv_observations") = MatrixXd(0, 0), py::arg("prioritized_predictors_indexes") = std::vector<size_t>(),
              py::arg("monotonic_constraints") = std::vector<int>(), py::arg("group") = VectorXi(0),
              py::arg("interaction_constraints") = std::vector<std::vector<size_t>>(), py::arg("other_data") = MatrixXd(0, 0),
              py::arg("predictor_learning_rates") = std::vector<double>(),
              py::arg("predictor_penalties_for_non_linearity") = std::vector<double>(),
              py::arg("predictor_penalties_for_interactions") = std::vector<double>(),
-             py::arg("predictor_min_observations_in_split") = std::vector<double>())
-        .def("fit", py::overload_cast<const CppDataFrame &, const VectorXd &, const VectorXd &, const std::vector<std::string> &, const MatrixXi &, const std::vector<size_t> &, const std::vector<int> &, const VectorXi &, const std::vector<std::vector<size_t>> &, const MatrixXd &, const std::vector<double> &, const std::vector<double> &, const std::vector<double> &, const std::vector<double> &>(&APLRRegressor::fit), py::arg("X_df"), py::arg("y"), py::arg("sample_weight") = VectorXd(0), py::arg("X_names") = std::vector<std::string>(),
+             py::arg("predictor_min_observations_in_split") = std::vector<double>(),
+             py::arg("interactions_without_main_effects") = std::vector<std::vector<size_t>>())
+        .def("fit", py::overload_cast<const CppDataFrame &, const VectorXd &, const VectorXd &, const std::vector<std::string> &, const MatrixXi &, const std::vector<size_t> &, const std::vector<int> &, const VectorXi &, const std::vector<std::vector<size_t>> &, const MatrixXd &, const std::vector<double> &, const std::vector<double> &, const std::vector<double> &, const std::vector<double> &, const std::vector<std::vector<size_t>> &>(&APLRRegressor::fit), py::arg("X_df"), py::arg("y"), py::arg("sample_weight") = VectorXd(0), py::arg("X_names") = std::vector<std::string>(),
              py::arg("cv_observations") = MatrixXd(0, 0), py::arg("prioritized_predictors_indexes") = std::vector<size_t>(),
              py::arg("monotonic_constraints") = std::vector<int>(), py::arg("group") = VectorXi(0),
              py::arg("interaction_constraints") = std::vector<std::vector<size_t>>(), py::arg("other_data") = MatrixXd(0, 0),
              py::arg("predictor_learning_rates") = std::vector<double>(),
              py::arg("predictor_penalties_for_non_linearity") = std::vector<double>(),
              py::arg("predictor_penalties_for_interactions") = std::vector<double>(),
-             py::arg("predictor_min_observations_in_split") = std::vector<double>())
+             py::arg("predictor_min_observations_in_split") = std::vector<double>(),
+             py::arg("interactions_without_main_effects") = std::vector<std::vector<size_t>>())
         .def("predict", py::overload_cast<const Eigen::MatrixXd &, bool>(&APLRRegressor::predict), py::arg("X"), py::arg("cap_predictions_to_minmax_in_training") = true)
         .def("set_term_names", &APLRRegressor::set_term_names, py::arg("X_names"))
         .def("calculate_feature_importance", py::overload_cast<const Eigen::MatrixXd &, const Eigen::VectorXd &, bool>(&APLRRegressor::calculate_feature_importance), py::arg("X"), py::arg("sample_weight") = VectorXd(0), py::arg("cap_predictions_to_minmax_in_training") = true)
@@ -274,6 +276,10 @@ PYBIND11_MODULE(aplr_cpp, m)
         .def_readwrite("preprocess", &APLRRegressor::preprocess)
         .def_readwrite("validation_ratio", &APLRRegressor::validation_ratio)
         .def_readwrite("time_limit", &APLRRegressor::time_limit)
+        .def_readwrite("term_type", &APLRRegressor::term_type)
+        .def_readwrite("interaction_knots", &APLRRegressor::interaction_knots)
+        .def_readwrite("spline_degrees_of_freedom", &APLRRegressor::spline_degrees_of_freedom)
+        .def_readwrite("interaction_degrees_of_freedom", &APLRRegressor::interaction_degrees_of_freedom)
         .def_readwrite("calculate_custom_hessian_function", &APLRRegressor::calculate_custom_hessian_function)
         .def_readwrite("calculate_custom_differentiate2_predictions_wrt_linear_predictor_function", &APLRRegressor::calculate_custom_differentiate2_predictions_wrt_linear_predictor_function)
         .def(py::pickle(
@@ -294,7 +300,7 @@ PYBIND11_MODULE(aplr_cpp, m)
                                       a.unique_term_affiliation_map, a.base_predictors_in_each_unique_term_affiliation, a.ridge_penalty,
                                       a.mean_bias_correction, a.faster_convergence, a.cv_validation_predictions_all_folds,
                                       a.cv_y_all_folds, a.cv_sample_weight_all_folds, a.cv_validation_indexes_all_folds, a.preprocessor, a.preprocess,
-                                      a.validation_ratio, a.time_limit);
+                                      a.validation_ratio, a.time_limit, a.term_type, a.interaction_knots, a.spline_degrees_of_freedom, a.interaction_degrees_of_freedom);
             },
             [](py::tuple t) { // __setstate__
                 if (t.size() < 48)
@@ -405,6 +411,10 @@ PYBIND11_MODULE(aplr_cpp, m)
                 a.preprocess = preprocess;
                 a.validation_ratio = validation_ratio;
                 a.time_limit = time_limit;
+                a.term_type = (t.size() > 59) ? t[59].cast<std::string>() : "aplr";
+                a.interaction_knots = (t.size() > 60) ? t[60].cast<size_t>() : a.interaction_knots;
+                a.spline_degrees_of_freedom = (t.size() > 61) ? t[61].cast<double>() : a.spline_degrees_of_freedom;
+                a.interaction_degrees_of_freedom = (t.size() > 62) ? t[62].cast<double>() : a.interaction_degrees_of_freedom;
 
                 return a;
             }));
@@ -421,16 +431,26 @@ PYBIND11_MODULE(aplr_cpp, m)
         .def_readwrite("min_value_in_training", &Term::min_value_in_training)
         .def_readwrite("max_value_in_training", &Term::max_value_in_training)
         .def_readwrite("predictor_affiliation", &Term::predictor_affiliation)
+        .def_property_readonly("is_spline", [](const Term &a)
+                               { return static_cast<bool>(a.spline); })
+        .def("get_spline_pieces", [](const Term &a)
+             { return a.spline ? a.spline->calculate_pieces() : MatrixXd(0, 0); })
         .def(py::pickle(
             [](const Term &a) { // __getstate__
                 /* Return a tuple that fully encodes the state of the object */
-                return py::make_tuple(a.name, a.base_term, a.given_terms, a.split_point, a.direction_right, a.coefficient, a.coefficient_steps,
+                py::tuple state = py::make_tuple(a.name, a.base_term, a.given_terms, a.split_point, a.direction_right, a.coefficient, a.coefficient_steps,
                                       a.split_point_search_errors_sum, a.estimated_term_importance, a.predictor_affiliation,
                                       a.min_value_in_training, a.max_value_in_training);
+                if (!a.spline)
+                    return state;
+                const Spline &s{*a.spline};
+                return py::tuple(state + py::make_tuple(py::make_tuple(s.knots, s.other_knots, s.min_value, s.max_value, s.other_min_value,
+                                                                       s.other_max_value, s.values, s.d2, s.other_d2, s.d2_other_d2,
+                                                                       s.scale.center, s.scale.scale, s.other_scale.center, s.other_scale.scale)));
             },
             [](py::tuple t) { // __setstate__
                 const bool is_from_earlier_version{t.size() == 10}; // Did not have the lowest and highest value in training
-                if (!is_from_earlier_version && t.size() != 12)
+                if (!is_from_earlier_version && t.size() != 12 && t.size() != 13)
                     throw std::runtime_error("Invalid state!");
 
                 /* Create a new C++ instance */
@@ -456,6 +476,26 @@ PYBIND11_MODULE(aplr_cpp, m)
                     a.min_value_in_training = t[10].cast<double>();
                     a.max_value_in_training = t[11].cast<double>();
                 }
+                const bool is_spline{t.size() == 13};
+                if (is_spline)
+                {
+                    const py::tuple s = t[12].cast<py::tuple>();
+                    a.spline = std::make_shared<Spline>();
+                    a.spline->knots = s[0].cast<VectorXd>();
+                    a.spline->other_knots = s[1].cast<VectorXd>();
+                    a.spline->min_value = s[2].cast<double>();
+                    a.spline->max_value = s[3].cast<double>();
+                    a.spline->other_min_value = s[4].cast<double>();
+                    a.spline->other_max_value = s[5].cast<double>();
+                    a.spline->values = s[6].cast<MatrixXd>();
+                    a.spline->d2 = s[7].cast<MatrixXd>();
+                    a.spline->other_d2 = s[8].cast<MatrixXd>();
+                    a.spline->d2_other_d2 = s[9].cast<MatrixXd>();
+                    a.spline->scale.center = s[10].cast<double>();
+                    a.spline->scale.scale = s[11].cast<double>();
+                    a.spline->other_scale.center = s[12].cast<double>();
+                    a.spline->other_scale.scale = s[13].cast<double>();
+                }
 
                 return a;
             }));
@@ -472,20 +512,22 @@ PYBIND11_MODULE(aplr_cpp, m)
              py::arg("penalty_for_non_linearity") = 0.0, py::arg("penalty_for_interactions") = 0.5, py::arg("max_terms") = 0,
              py::arg("ridge_penalty") = 0.0001, py::arg("preprocess") = true, py::arg("validation_ratio") = std::numeric_limits<double>::quiet_NaN(),
              py::arg("time_limit") = std::numeric_limits<double>::quiet_NaN())
-        .def("fit", py::overload_cast<const Eigen::MatrixXd &, const std::vector<std::string> &, const Eigen::VectorXd &, const std::vector<std::string> &, const Eigen::MatrixXi &, const std::vector<size_t> &, const std::vector<int> &, const std::vector<std::vector<size_t>> &, const std::vector<double> &, const std::vector<double> &, const std::vector<double> &, const std::vector<double> &>(&APLRClassifier::fit), py::arg("X"), py::arg("y"), py::arg("sample_weight") = VectorXd(0), py::arg("X_names") = std::vector<std::string>(),
+        .def("fit", py::overload_cast<const Eigen::MatrixXd &, const std::vector<std::string> &, const Eigen::VectorXd &, const std::vector<std::string> &, const Eigen::MatrixXi &, const std::vector<size_t> &, const std::vector<int> &, const std::vector<std::vector<size_t>> &, const std::vector<double> &, const std::vector<double> &, const std::vector<double> &, const std::vector<double> &, const std::vector<std::vector<size_t>> &>(&APLRClassifier::fit), py::arg("X"), py::arg("y"), py::arg("sample_weight") = VectorXd(0), py::arg("X_names") = std::vector<std::string>(),
              py::arg("cv_observations") = MatrixXd(0, 0), py::arg("prioritized_predictors_indexes") = std::vector<size_t>(),
              py::arg("monotonic_constraints") = std::vector<int>(), py::arg("interaction_constraints") = std::vector<std::vector<size_t>>(),
              py::arg("predictor_learning_rates") = std::vector<double>(),
              py::arg("predictor_penalties_for_non_linearity") = std::vector<double>(),
              py::arg("predictor_penalties_for_interactions") = std::vector<double>(),
-             py::arg("predictor_min_observations_in_split") = std::vector<double>())
-        .def("fit", py::overload_cast<const CppDataFrame &, const std::vector<std::string> &, const VectorXd &, const std::vector<std::string> &, const MatrixXi &, const std::vector<size_t> &, const std::vector<int> &, const std::vector<std::vector<size_t>> &, const std::vector<double> &, const std::vector<double> &, const std::vector<double> &, const std::vector<double> &>(&APLRClassifier::fit), py::arg("X_df"), py::arg("y"), py::arg("sample_weight") = VectorXd(0), py::arg("X_names") = std::vector<std::string>(),
+             py::arg("predictor_min_observations_in_split") = std::vector<double>(),
+             py::arg("interactions_without_main_effects") = std::vector<std::vector<size_t>>())
+        .def("fit", py::overload_cast<const CppDataFrame &, const std::vector<std::string> &, const VectorXd &, const std::vector<std::string> &, const MatrixXi &, const std::vector<size_t> &, const std::vector<int> &, const std::vector<std::vector<size_t>> &, const std::vector<double> &, const std::vector<double> &, const std::vector<double> &, const std::vector<double> &, const std::vector<std::vector<size_t>> &>(&APLRClassifier::fit), py::arg("X_df"), py::arg("y"), py::arg("sample_weight") = VectorXd(0), py::arg("X_names") = std::vector<std::string>(),
              py::arg("cv_observations") = MatrixXd(0, 0), py::arg("prioritized_predictors_indexes") = std::vector<size_t>(),
              py::arg("monotonic_constraints") = std::vector<int>(), py::arg("interaction_constraints") = std::vector<std::vector<size_t>>(),
              py::arg("predictor_learning_rates") = std::vector<double>(),
              py::arg("predictor_penalties_for_non_linearity") = std::vector<double>(),
              py::arg("predictor_penalties_for_interactions") = std::vector<double>(),
-             py::arg("predictor_min_observations_in_split") = std::vector<double>())
+             py::arg("predictor_min_observations_in_split") = std::vector<double>(),
+             py::arg("interactions_without_main_effects") = std::vector<std::vector<size_t>>())
         .def("predict_class_probabilities", py::overload_cast<const Eigen::MatrixXd &, bool>(&APLRClassifier::predict_class_probabilities), py::arg("X"), py::arg("cap_predictions_to_minmax_in_training") = true)
         .def("predict", py::overload_cast<const Eigen::MatrixXd &, bool>(&APLRClassifier::predict), py::arg("X"), py::arg("cap_predictions_to_minmax_in_training") = true)
         .def("calculate_local_feature_contribution", py::overload_cast<const Eigen::MatrixXd &, bool>(&APLRClassifier::calculate_local_feature_contribution), py::arg("X"), py::arg("cap_predictions_to_minmax_in_training") = true)
@@ -534,6 +576,10 @@ PYBIND11_MODULE(aplr_cpp, m)
         .def_readwrite("preprocess", &APLRClassifier::preprocess)
         .def_readwrite("validation_ratio", &APLRClassifier::validation_ratio)
         .def_readwrite("time_limit", &APLRClassifier::time_limit)
+        .def_readwrite("term_type", &APLRClassifier::term_type)
+        .def_readwrite("interaction_knots", &APLRClassifier::interaction_knots)
+        .def_readwrite("spline_degrees_of_freedom", &APLRClassifier::spline_degrees_of_freedom)
+        .def_readwrite("interaction_degrees_of_freedom", &APLRClassifier::interaction_degrees_of_freedom)
         .def(py::pickle(
             [](const APLRClassifier &a) { // __getstate__
                 /* Return a tuple that fully encodes the state of the object */
@@ -544,7 +590,7 @@ PYBIND11_MODULE(aplr_cpp, m)
                                       a.monotonic_constraints_ignore_interactions, a.early_stopping_rounds,
                                       a.num_first_steps_with_linear_effects_only, a.penalty_for_non_linearity, a.penalty_for_interactions,
                                       a.max_terms, a.unique_term_affiliations, a.unique_term_affiliation_map, a.base_predictors_in_each_unique_term_affiliation,
-                                      a.ridge_penalty, a.preprocessor, a.preprocess, a.validation_ratio, a.time_limit);
+                                      a.ridge_penalty, a.preprocessor, a.preprocess, a.validation_ratio, a.time_limit, a.term_type, a.interaction_knots, a.spline_degrees_of_freedom, a.interaction_degrees_of_freedom);
             },
             [](py::tuple t) { // __setstate__
                 if (t.size() < 27)
@@ -605,6 +651,10 @@ PYBIND11_MODULE(aplr_cpp, m)
                 a.preprocess = preprocess;
                 a.validation_ratio = validation_ratio;
                 a.time_limit = time_limit;
+                a.term_type = (t.size() > 32) ? t[32].cast<std::string>() : "aplr";
+                a.interaction_knots = (t.size() > 33) ? t[33].cast<size_t>() : a.interaction_knots;
+                a.spline_degrees_of_freedom = (t.size() > 34) ? t[34].cast<double>() : a.spline_degrees_of_freedom;
+                a.interaction_degrees_of_freedom = (t.size() > 35) ? t[35].cast<double>() : a.interaction_degrees_of_freedom;
 
                 return a;
             }));

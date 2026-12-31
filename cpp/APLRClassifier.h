@@ -25,7 +25,7 @@ private:
                             const std::vector<int> &monotonic_constraints, const std::vector<std::vector<size_t>> &interaction_constraints,
                             const std::vector<double> &predictor_learning_rates, const std::vector<double> &predictor_penalties_for_non_linearity,
                             const std::vector<double> &predictor_penalties_for_interactions,
-                            const std::vector<double> &predictor_min_observations_in_split);
+                            const std::vector<double> &predictor_min_observations_in_split, const std::vector<std::vector<size_t>> &interactions_without_main_effects);
     template <typename Function>
     auto use_preprocessed_data(const MatrixXd &X, const Function &function);
     template <typename Function>
@@ -78,6 +78,10 @@ public:
     bool preprocess;
     double validation_ratio;
     double time_limit;
+    std::string term_type{"aplr"};
+    size_t interaction_knots{10};
+    double spline_degrees_of_freedom{3.0};
+    double interaction_degrees_of_freedom{6.0};
 
     APLRClassifier(size_t m = 10000, double v = 0.5, uint_fast32_t random_state = std::numeric_limits<uint_fast32_t>::lowest(), size_t n_jobs = 0,
                    size_t cv_folds = 5, size_t bins = 300, size_t verbosity = 0, size_t max_interaction_level = 1,
@@ -88,26 +92,26 @@ public:
                    double time_limit = std::numeric_limits<double>::quiet_NaN());
     APLRClassifier(const APLRClassifier &other);
     ~APLRClassifier();
-    void adjust_arguments_and_fit(const MatrixXd &X, const std::vector<std::string> &y, const VectorXd &sample_weight, const std::vector<std::string> &X_names, const MatrixXi &cv_observations, const std::vector<size_t> &prioritized_predictors_indexes, const std::vector<int> &monotonic_constraints, const std::vector<std::vector<size_t>> &interaction_constraints, const std::vector<double> &predictor_learning_rates, const std::vector<double> &predictor_penalties_for_non_linearity, const std::vector<double> &predictor_penalties_for_interactions, const std::vector<double> &predictor_min_observations_in_split);
+    void adjust_arguments_and_fit(const MatrixXd &X, const std::vector<std::string> &y, const VectorXd &sample_weight, const std::vector<std::string> &X_names, const MatrixXi &cv_observations, const std::vector<size_t> &prioritized_predictors_indexes, const std::vector<int> &monotonic_constraints, const std::vector<std::vector<size_t>> &interaction_constraints, const std::vector<double> &predictor_learning_rates, const std::vector<double> &predictor_penalties_for_non_linearity, const std::vector<double> &predictor_penalties_for_interactions, const std::vector<double> &predictor_min_observations_in_split, const std::vector<std::vector<size_t>> &interactions_without_main_effects);
     void fit_internal(const MatrixXd &X, const std::vector<std::string> &y, const VectorXd &sample_weight = VectorXd(0),
                       const std::vector<std::string> &X_names = {}, const MatrixXi &cv_observations = MatrixXi(0, 0),
                       const std::vector<size_t> &prioritized_predictors_indexes = {}, const std::vector<int> &monotonic_constraints = {},
                       const std::vector<std::vector<size_t>> &interaction_constraints = {}, const std::vector<double> &predictor_learning_rates = {},
                       const std::vector<double> &predictor_penalties_for_non_linearity = {},
                       const std::vector<double> &predictor_penalties_for_interactions = {},
-                      const std::vector<double> &predictor_min_observations_in_split = {});
+                      const std::vector<double> &predictor_min_observations_in_split = {}, const std::vector<std::vector<size_t>> &interactions_without_main_effects = {});
     void fit(const MatrixXd &X, const std::vector<std::string> &y, const VectorXd &sample_weight = VectorXd(0),
              const std::vector<std::string> &X_names = {}, const MatrixXi &cv_observations = MatrixXi(0, 0),
              const std::vector<size_t> &prioritized_predictors_indexes = {}, const std::vector<int> &monotonic_constraints = {},
              const std::vector<std::vector<size_t>> &interaction_constraints = {}, const std::vector<double> &predictor_learning_rates = {},
              const std::vector<double> &predictor_penalties_for_non_linearity = {},
              const std::vector<double> &predictor_penalties_for_interactions = {},
-             const std::vector<double> &predictor_min_observations_in_split = {});
+             const std::vector<double> &predictor_min_observations_in_split = {}, const std::vector<std::vector<size_t>> &interactions_without_main_effects = {});
     void fit(const CppDataFrame &X_df, const std::vector<std::string> &y, const VectorXd &sample_weight = VectorXd(0), const std::vector<std::string> &X_names = {},
              const MatrixXi &cv_observations = MatrixXi(0, 0), const std::vector<size_t> &prioritized_predictors_indexes = {},
              const std::vector<int> &monotonic_constraints = {}, const std::vector<std::vector<size_t>> &interaction_constraints = {},
              const std::vector<double> &predictor_learning_rates = {}, const std::vector<double> &predictor_penalties_for_non_linearity = {},
-             const std::vector<double> &predictor_penalties_for_interactions = {}, const std::vector<double> &predictor_min_observations_in_split = {});
+             const std::vector<double> &predictor_penalties_for_interactions = {}, const std::vector<double> &predictor_min_observations_in_split = {}, const std::vector<std::vector<size_t>> &interactions_without_main_effects = {});
     MatrixXd predict_class_probabilities(const MatrixXd &X, bool cap_predictions_to_minmax_in_training = true);
     MatrixXd predict_class_probabilities_internal(const MatrixXd &X, bool cap_predictions_to_minmax_in_training = true);
     std::vector<std::string> predict(const MatrixXd &X, bool cap_predictions_to_minmax_in_training = true);
@@ -165,7 +169,7 @@ APLRClassifier::APLRClassifier(const APLRClassifier &other)
       unique_term_affiliation_map{other.unique_term_affiliation_map},
       base_predictors_in_each_unique_term_affiliation{other.base_predictors_in_each_unique_term_affiliation},
       ridge_penalty{other.ridge_penalty}, preprocessor{other.preprocessor}, preprocess{other.preprocess},
-      validation_ratio{other.validation_ratio}, progress_callback{other.progress_callback}, time_limit{other.time_limit}, fit_timer_started{false}
+      validation_ratio{other.validation_ratio}, progress_callback{other.progress_callback}, time_limit{other.time_limit}, term_type{other.term_type}, interaction_knots{other.interaction_knots}, spline_degrees_of_freedom{other.spline_degrees_of_freedom}, interaction_degrees_of_freedom{other.interaction_degrees_of_freedom}, fit_timer_started{false}
 {
 }
 
@@ -206,7 +210,7 @@ void APLRClassifier::fit(const MatrixXd &X, const std::vector<std::string> &y, c
                          const std::vector<int> &monotonic_constraints, const std::vector<std::vector<size_t>> &interaction_constraints,
                          const std::vector<double> &predictor_learning_rates, const std::vector<double> &predictor_penalties_for_non_linearity,
                          const std::vector<double> &predictor_penalties_for_interactions,
-                         const std::vector<double> &predictor_min_observations_in_split)
+                         const std::vector<double> &predictor_min_observations_in_split, const std::vector<std::vector<size_t>> &interactions_without_main_effects)
 {
     start_fit_timer();
     if (preprocess)
@@ -220,16 +224,17 @@ void APLRClassifier::fit(const MatrixXd &X, const std::vector<std::string> &y, c
         adjust_arguments_and_fit(X_must_be_transformed ? X_transformed : X, y, sample_weight, transformed_names, cv_observations,
                                  prioritized_predictors_indexes, monotonic_constraints, interaction_constraints, predictor_learning_rates,
                                  predictor_penalties_for_non_linearity, predictor_penalties_for_interactions,
-                                 predictor_min_observations_in_split);
+                                 predictor_min_observations_in_split, interactions_without_main_effects);
     }
     else
     {
-        fit_internal(X, y, sample_weight, X_names, cv_observations, prioritized_predictors_indexes, monotonic_constraints, interaction_constraints, predictor_learning_rates, predictor_penalties_for_non_linearity, predictor_penalties_for_interactions, predictor_min_observations_in_split);
+        APLRRegressor::throw_error_if_interactions_without_main_effects_are_invalid(static_cast<size_t>(X.cols()), interactions_without_main_effects);
+        fit_internal(X, y, sample_weight, X_names, cv_observations, prioritized_predictors_indexes, monotonic_constraints, interaction_constraints, predictor_learning_rates, predictor_penalties_for_non_linearity, predictor_penalties_for_interactions, predictor_min_observations_in_split, interactions_without_main_effects);
     }
 }
 
 // Arguments that refer to predictors in the original data are changed so that they refer to the preprocessed data
-void APLRClassifier::adjust_arguments_and_fit(const MatrixXd &X, const std::vector<std::string> &y, const VectorXd &sample_weight, const std::vector<std::string> &X_names, const MatrixXi &cv_observations, const std::vector<size_t> &prioritized_predictors_indexes, const std::vector<int> &monotonic_constraints, const std::vector<std::vector<size_t>> &interaction_constraints, const std::vector<double> &predictor_learning_rates, const std::vector<double> &predictor_penalties_for_non_linearity, const std::vector<double> &predictor_penalties_for_interactions, const std::vector<double> &predictor_min_observations_in_split)
+void APLRClassifier::adjust_arguments_and_fit(const MatrixXd &X, const std::vector<std::string> &y, const VectorXd &sample_weight, const std::vector<std::string> &X_names, const MatrixXi &cv_observations, const std::vector<size_t> &prioritized_predictors_indexes, const std::vector<int> &monotonic_constraints, const std::vector<std::vector<size_t>> &interaction_constraints, const std::vector<double> &predictor_learning_rates, const std::vector<double> &predictor_penalties_for_non_linearity, const std::vector<double> &predictor_penalties_for_interactions, const std::vector<double> &predictor_min_observations_in_split, const std::vector<std::vector<size_t>> &interactions_without_main_effects)
 {
     std::vector<size_t> adjusted_prioritized_predictors_indexes;
     std::vector<int> adjusted_monotonic_constraints;
@@ -256,11 +261,12 @@ void APLRClassifier::adjust_arguments_and_fit(const MatrixXd &X, const std::vect
                  adjusted_predictor_learning_rates,
                  adjusted_predictor_penalties_for_non_linearity,
                  adjusted_predictor_penalties_for_interactions,
-                 adjusted_predictor_min_observations_in_split);
+                 adjusted_predictor_min_observations_in_split,
+                 APLRRegressor::adjust_interactions_without_main_effects(preprocessor, interactions_without_main_effects));
 }
 
 void APLRClassifier::fit_internal(const MatrixXd &X, const std::vector<std::string> &y, const VectorXd &sample_weight, const std::vector<std::string> &X_names,
-                                  const MatrixXi &cv_observations, const std::vector<size_t> &prioritized_predictors_indexes, const std::vector<int> &monotonic_constraints, const std::vector<std::vector<size_t>> &interaction_constraints, const std::vector<double> &predictor_learning_rates, const std::vector<double> &predictor_penalties_for_non_linearity, const std::vector<double> &predictor_penalties_for_interactions, const std::vector<double> &predictor_min_observations_in_split)
+                                  const MatrixXi &cv_observations, const std::vector<size_t> &prioritized_predictors_indexes, const std::vector<int> &monotonic_constraints, const std::vector<std::vector<size_t>> &interaction_constraints, const std::vector<double> &predictor_learning_rates, const std::vector<double> &predictor_penalties_for_non_linearity, const std::vector<double> &predictor_penalties_for_interactions, const std::vector<double> &predictor_min_observations_in_split, const std::vector<std::vector<size_t>> &interactions_without_main_effects)
 {
     start_fit_timer_if_not_started();
     throw_error_if_time_limit_is_invalid();
@@ -272,7 +278,7 @@ void APLRClassifier::fit_internal(const MatrixXd &X, const std::vector<std::stri
     {
         train_logit_models(X, y, sample_weight, X_names, cv_observations, prioritized_predictors_indexes, monotonic_constraints,
                            interaction_constraints, predictor_learning_rates, predictor_penalties_for_non_linearity,
-                           predictor_penalties_for_interactions, predictor_min_observations_in_split);
+                           predictor_penalties_for_interactions, predictor_min_observations_in_split, interactions_without_main_effects);
     }
     catch (...)
     {
@@ -290,7 +296,7 @@ void APLRClassifier::train_logit_models(const MatrixXd &X, const std::vector<std
                                         const std::vector<int> &monotonic_constraints, const std::vector<std::vector<size_t>> &interaction_constraints,
                                         const std::vector<double> &predictor_learning_rates, const std::vector<double> &predictor_penalties_for_non_linearity,
                                         const std::vector<double> &predictor_penalties_for_interactions,
-                                        const std::vector<double> &predictor_min_observations_in_split)
+                                        const std::vector<double> &predictor_min_observations_in_split, const std::vector<std::vector<size_t>> &interactions_without_main_effects)
 {
     bool two_class_case{categories.size() == 2};
     if (two_class_case)
@@ -308,12 +314,16 @@ void APLRClassifier::train_logit_models(const MatrixXd &X, const std::vector<std
         logit_models[categories[0]].ridge_penalty = ridge_penalty;
         logit_models[categories[0]].preprocess = false;
         logit_models[categories[0]].validation_ratio = validation_ratio;
+        logit_models[categories[0]].term_type = term_type;
+        logit_models[categories[0]].interaction_knots = interaction_knots;
+        logit_models[categories[0]].spline_degrees_of_freedom = spline_degrees_of_freedom;
+        logit_models[categories[0]].interaction_degrees_of_freedom = interaction_degrees_of_freedom;
         logit_models[categories[0]].time_limit = compute_time_limit_for_logit_model(1);
         logit_models[categories[0]].set_progress_callback(progress_callback);
         logit_models[categories[0]].fit_internal(X, create_response(y, categories[0]), sample_weight, X_names, cv_observations, prioritized_predictors_indexes,
                                                  monotonic_constraints, VectorXi(0), interaction_constraints, MatrixXd(0, 0), predictor_learning_rates,
                                                  predictor_penalties_for_non_linearity, predictor_penalties_for_interactions,
-                                                 predictor_min_observations_in_split);
+                                                 predictor_min_observations_in_split, interactions_without_main_effects);
 
         logit_models[categories[1]] = logit_models[categories[0]];
         invert_second_model_in_two_class_case(logit_models[categories[1]]);
@@ -336,12 +346,16 @@ void APLRClassifier::train_logit_models(const MatrixXd &X, const std::vector<std
             logit_models[category].ridge_penalty = ridge_penalty;
             logit_models[category].preprocess = false;
             logit_models[category].validation_ratio = validation_ratio;
+            logit_models[category].term_type = term_type;
+            logit_models[category].interaction_knots = interaction_knots;
+            logit_models[category].spline_degrees_of_freedom = spline_degrees_of_freedom;
+            logit_models[category].interaction_degrees_of_freedom = interaction_degrees_of_freedom;
             logit_models[category].time_limit = compute_time_limit_for_logit_model(categories.size() - logit_models_fitted);
             logit_models[category].set_progress_callback(progress_callback);
             logit_models[category].fit_internal(X, create_response(y, category), sample_weight, X_names, cv_observations, prioritized_predictors_indexes,
                                                 monotonic_constraints, VectorXi(0), interaction_constraints, MatrixXd(0, 0), predictor_learning_rates,
                                                 predictor_penalties_for_non_linearity, predictor_penalties_for_interactions,
-                                                predictor_min_observations_in_split);
+                                                predictor_min_observations_in_split, interactions_without_main_effects);
             ++logit_models_fitted;
         }
     }
@@ -352,7 +366,7 @@ void APLRClassifier::fit(const CppDataFrame &X_df, const std::vector<std::string
                          const std::vector<int> &monotonic_constraints, const std::vector<std::vector<size_t>> &interaction_constraints,
                          const std::vector<double> &predictor_learning_rates, const std::vector<double> &predictor_penalties_for_non_linearity,
                          const std::vector<double> &predictor_penalties_for_interactions,
-                         const std::vector<double> &predictor_min_observations_in_split)
+                         const std::vector<double> &predictor_min_observations_in_split, const std::vector<std::vector<size_t>> &interactions_without_main_effects)
 {
     start_fit_timer();
     std::pair<MatrixXd, std::vector<std::string>> preprocessed_data = preprocess ? preprocessor.fit_transform(X_df, sample_weight) : X_df.to_matrix();
@@ -362,11 +376,14 @@ void APLRClassifier::fit(const CppDataFrame &X_df, const std::vector<std::string
     if (preprocess)
         adjust_arguments_and_fit(X, y, sample_weight, X_names, cv_observations, prioritized_predictors_indexes, monotonic_constraints,
                                  interaction_constraints, predictor_learning_rates, predictor_penalties_for_non_linearity,
-                                 predictor_penalties_for_interactions, predictor_min_observations_in_split);
+                                 predictor_penalties_for_interactions, predictor_min_observations_in_split, interactions_without_main_effects);
     else
+    {
+        APLRRegressor::throw_error_if_interactions_without_main_effects_are_invalid(static_cast<size_t>(X.cols()), interactions_without_main_effects);
         fit_internal(X, y, sample_weight, X_names, cv_observations, prioritized_predictors_indexes, monotonic_constraints,
                      interaction_constraints, predictor_learning_rates, predictor_penalties_for_non_linearity,
-                     predictor_penalties_for_interactions, predictor_min_observations_in_split);
+                     predictor_penalties_for_interactions, predictor_min_observations_in_split, interactions_without_main_effects);
+    }
 }
 
 void APLRClassifier::initialize()
@@ -476,13 +493,18 @@ void APLRClassifier::calculate_unique_term_affiliations()
 void APLRClassifier::calculate_validation_metrics()
 {
     double category_weight{1.0 / static_cast<double>(categories.size())};
-    validation_error_steps = MatrixXd::Constant(m, cv_observations.cols(), 0.0);
+    Eigen::Index rows{term_type == "spline" ? 0 : static_cast<Eigen::Index>(m)}; // Differs between categories when using splines
+    for (std::string &category : categories)
+        rows = std::max(rows, logit_models[category].validation_error_steps.rows());
+    validation_error_steps = MatrixXd::Constant(rows, cv_observations.cols(), 0.0);
     cv_error = 0.0;
     feature_importance = VectorXd::Constant(unique_term_affiliations.size(), 0.0);
     for (std::string &category : categories)
     {
         cv_error += logit_models[category].get_cv_error() * category_weight;
-        validation_error_steps += logit_models[category].get_validation_error_steps() * category_weight;
+        const MatrixXd &category_errors{logit_models[category].validation_error_steps};
+        validation_error_steps.topRows(category_errors.rows()) += category_errors * category_weight;
+        validation_error_steps.bottomRows(rows - category_errors.rows()).setConstant(std::numeric_limits<double>::infinity());
         for (auto &affiliation : logit_models[category].unique_term_affiliations)
         {
             size_t feature_number_in_classifier{unique_term_affiliation_map[affiliation]};

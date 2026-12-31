@@ -28,6 +28,9 @@
 using namespace Eigen;
 
 // The coefficient of a term in the model from a boosting step until its next change
+struct SplineCandidate;
+struct SplineBoostingState;
+
 struct CoefficientChange
 {
     size_t boosting_step;
@@ -96,6 +99,9 @@ private:
     std::set<int> unique_groups_train;
     std::set<int> unique_groups_validation;
     std::vector<std::vector<size_t>> interaction_constraints;
+    std::vector<std::pair<size_t, size_t>> interactions_without_main_effects;
+    std::vector<char> main_effect_is_excluded;                          // For each predictor
+    std::map<size_t, std::vector<Term>> partners_without_main_effects; // Given terms to use for each predictor in the above interactions
     MatrixXd other_data_train;
     MatrixXd other_data_validation;
     bool model_has_changed_in_this_boosting_step{false};
@@ -139,6 +145,7 @@ private:
     void throw_error_if_predictor_penalties_or_learning_rates_have_invalid_values(const MatrixXd &X, const std::vector<double> &predictor_penaties_or_learning_rates);
     void throw_error_if_interaction_constraints_has_invalid_indexes(const MatrixXd &X, const std::vector<std::vector<size_t>> &interaction_constraints);
     CvObservations preprocess_cv_observations(const MatrixXi &cv_observations, const VectorXd &y);
+    void preprocess_interactions_without_main_effects(const MatrixXd &X, const std::vector<std::vector<size_t>> &interactions_without_main_effects);
     void preprocess_prioritized_predictors_and_interaction_constraints(const MatrixXd &X, const std::vector<size_t> &prioritized_predictors_indexes,
                                                                        const std::vector<std::vector<size_t>> &interaction_constraints);
     void initialize_multithreading();
@@ -187,6 +194,9 @@ private:
     double set_linear_predictor_updates(Term &term);
     size_t find_best_term_index(std::vector<Term> &terms, std::vector<size_t> &terms_indexes);
     void consider_interactions(const std::vector<size_t> &available_predictor_indexes, size_t boosting_step);
+    void consider_interaction(size_t new_term_index, const std::vector<Term> &given_terms);
+    void create_partners_without_main_effects();
+    void prevent_selection_of_excluded_main_effects();
     void determine_interactions_to_consider(const std::vector<size_t> &available_predictor_indexes);
     VectorXi find_indexes_for_terms_to_consider_as_interaction_partners();
     size_t find_out_how_many_terms_to_consider_as_interaction_partners();
@@ -258,6 +268,7 @@ private:
     void revert_scaling_if_using_log_link_function();
     void cap_predictions_to_minmax_in_training(VectorXd &predictions);
     std::string compute_raw_base_term_name(const Term &term, const std::string &X_name);
+    std::string compute_spline_name(const Term &term, const std::vector<std::string> &X_names);
     void throw_error_if_m_is_invalid();
     bool model_has_not_been_trained();
     void throw_error_if_quantile_is_invalid();
@@ -271,6 +282,39 @@ private:
     void validate_sample_weight(const MatrixXd &X, const VectorXd &sample_weight);
     void set_term_coefficients();
     void emit_progress_message(const std::string &message);
+
+    // Defined in SplineTraining.h
+    std::vector<SplinePredictor> spline_predictors; // Shared by all cross-validation folds, so that their splines can be merged
+    template <typename Function>
+    void run_in_parallel(size_t number_of_tasks, bool can_use_threads, const Function &function);
+    void create_spline_predictors(const MatrixXd &X, const VectorXd &sample_weight, const std::vector<int> &monotonic_constraints);
+    std::shared_ptr<SplineBoostingState> spline_boosting;
+    void update_gradient_and_hessian_for_splines();
+    bool interaction_is_allowed(size_t predictor_index, size_t other_predictor_index);
+    std::vector<double> screen_interactions(const std::vector<std::pair<size_t, size_t>> &pairs, const std::vector<std::vector<unsigned char>> &screening_bins);
+    bool combinations_have_enough_observations(size_t i, size_t j);
+    bool spline_interaction_is_usable(const std::pair<size_t, size_t> &pair);
+    double calculate_spline_learning_rate(const SplineCandidate &candidate);
+    bool spline_is_allowed_in_this_boosting_step(const SplineCandidate &candidate);
+    void add_spline_candidate(SplineCandidate &&candidate);
+    void begin_spline_boosting();
+    void fit_linear_effect(SplineCandidate &candidate);
+    void return_to_the_best_boosting_step_for_splines();
+    void fit_spline_main_effect(SplineCandidate &candidate);
+    std::pair<const TensorMargin &, const TensorMargin &> get_tensor_margins(const SplineCandidate &candidate);
+    void calculate_tensor_spline_step_and_score(SplineCandidate &candidate);
+    void make_spline_monotonic(SplineCandidate &candidate);
+    void fit_tensor_spline(SplineCandidate &candidate);
+    void fit_active_splines(size_t number_of_best_splines_needed);
+    void add_spline_to_linear_predictor(const SplineCandidate &candidate, bool is_validation, VectorXd &linear_predictor);
+    SplineCandidate *find_best_spline(size_t boosting_step);
+    void add_spline_to_model(SplineCandidate &selected);
+    void save_splines_if_validation_error_is_lowest(double validation_error);
+    void create_spline_terms();
+    void execute_spline_boosting_steps(Eigen::Index fold_index);
+    void merge_splines();
+    void merge_linear_effects_into_splines(const MatrixXd &X);
+    void throw_error_if_parameters_are_not_supported_for_term_type(const std::vector<size_t> &prioritized_predictors_indexes);
 
 public:
     double intercept;
@@ -333,6 +377,10 @@ public:
     bool preprocess;
     double validation_ratio;
     double time_limit;
+    std::string term_type{"aplr"}; // "aplr" for piecewise linear terms or "spline" for splines
+    double spline_degrees_of_freedom{3.0};      // In each boosting step, not including the intercept
+    double interaction_degrees_of_freedom{6.0}; // In each boosting step, not including the intercept
+    size_t interaction_knots{10}; // Maximum number of knots for each predictor in tensor product splines
     std::function<VectorXd(const VectorXd &y, const VectorXd &predictions, const VectorXi &group, const MatrixXd &other_data)> calculate_custom_hessian_function;
     std::function<VectorXd(const VectorXd &linear_predictor)> calculate_custom_differentiate2_predictions_wrt_linear_predictor_function;
 
@@ -367,7 +415,7 @@ public:
                       const MatrixXd &other_data = MatrixXd(0, 0), const std::vector<double> &predictor_learning_rates = {},
                       const std::vector<double> &predictor_penalties_for_non_linearity = {},
                       const std::vector<double> &predictor_penalties_for_interactions = {},
-                      const std::vector<double> &predictor_min_observations_in_split = {});
+                      const std::vector<double> &predictor_min_observations_in_split = {}, const std::vector<std::vector<size_t>> &interactions_without_main_effects = {});
     VectorXd predict_internal(const MatrixXd &X, bool cap_predictions_to_minmax_in_training = true);
     VectorXd calculate_feature_importance_internal(const MatrixXd &X, const VectorXd &sample_weight = VectorXd(0), bool cap_predictions_to_minmax_in_training = true);
     VectorXd calculate_term_importance_internal(const MatrixXd &X, const VectorXd &sample_weight = VectorXd(0), bool cap_predictions_to_minmax_in_training = true);
@@ -382,13 +430,13 @@ public:
              const MatrixXd &other_data = MatrixXd(0, 0), const std::vector<double> &predictor_learning_rates = {},
              const std::vector<double> &predictor_penalties_for_non_linearity = {},
              const std::vector<double> &predictor_penalties_for_interactions = {},
-             const std::vector<double> &predictor_min_observations_in_split = {});
+             const std::vector<double> &predictor_min_observations_in_split = {}, const std::vector<std::vector<size_t>> &interactions_without_main_effects = {});
     void fit(const CppDataFrame &X_df, const VectorXd &y, const VectorXd &sample_weight = VectorXd(0), const std::vector<std::string> &X_names = {},
              const MatrixXi &cv_observations = MatrixXi(0, 0), const std::vector<size_t> &prioritized_predictors_indexes = {},
              const std::vector<int> &monotonic_constraints = {}, const VectorXi &group = VectorXi(0), const std::vector<std::vector<size_t>> &interaction_constraints = {},
              const MatrixXd &other_data = MatrixXd(0, 0), const std::vector<double> &predictor_learning_rates = {},
              const std::vector<double> &predictor_penalties_for_non_linearity = {}, const std::vector<double> &predictor_penalties_for_interactions = {},
-             const std::vector<double> &predictor_min_observations_in_split = {});
+             const std::vector<double> &predictor_min_observations_in_split = {}, const std::vector<std::vector<size_t>> &interactions_without_main_effects = {});
     VectorXd predict(const MatrixXd &X, bool cap_predictions_to_minmax_in_training = true);
     void set_term_names(const std::vector<std::string> &X_names);
     void set_term_affiliations(const std::vector<std::string> &X_names);
@@ -436,6 +484,8 @@ public:
     void set_progress_callback(const std::function<void(const std::string &)> &callback);
     void clear_progress_callback();
     static void throw_error_if_fit_arguments_do_not_match_the_original_columns(size_t original_columns, const std::vector<size_t> &prioritized_predictors_indexes, const std::vector<int> &monotonic_constraints, const std::vector<std::vector<size_t>> &interaction_constraints, const std::vector<std::vector<double>> &predictor_specific_values);
+    static void throw_error_if_interactions_without_main_effects_are_invalid(size_t original_columns, const std::vector<std::vector<size_t>> &interactions_without_main_effects);
+    static std::vector<std::vector<size_t>> adjust_interactions_without_main_effects(const Preprocessor &preprocessor, const std::vector<std::vector<size_t>> &interactions_without_main_effects);
     static void adjust_fit_arguments(const Preprocessor &preprocessor, size_t num_transformed_cols, const std::vector<size_t> &prioritized_predictors_indexes, const std::vector<int> &monotonic_constraints, const std::vector<std::vector<size_t>> &interaction_constraints, const std::vector<double> &predictor_learning_rates, const std::vector<double> &predictor_penalties_for_non_linearity, const std::vector<double> &predictor_penalties_for_interactions, const std::vector<double> &predictor_min_observations_in_split, std::vector<size_t> &adjusted_prioritized_predictors_indexes, std::vector<int> &adjusted_monotonic_constraints, std::vector<std::vector<size_t>> &adjusted_interaction_constraints, std::vector<double> &adjusted_predictor_learning_rates, std::vector<double> &adjusted_predictor_penalties_for_non_linearity, std::vector<double> &adjusted_predictor_penalties_for_interactions, std::vector<double> &adjusted_predictor_min_observations_in_split);
 
     friend class APLRClassifier;
@@ -517,7 +567,7 @@ APLRRegressor::APLRRegressor(const APLRRegressor &other)
       preprocessor{other.preprocessor}, preprocess{other.preprocess}, validation_ratio{other.validation_ratio},
       calculate_custom_hessian_function{other.calculate_custom_hessian_function}, skip_hessian{other.skip_hessian},
       calculate_custom_differentiate2_predictions_wrt_linear_predictor_function{other.calculate_custom_differentiate2_predictions_wrt_linear_predictor_function},
-      progress_callback{other.progress_callback}, time_limit{other.time_limit}, fit_timer_started{false}, cv_fold_has_deadline{false}
+      progress_callback{other.progress_callback}, time_limit{other.time_limit}, term_type{other.term_type}, interaction_knots{other.interaction_knots}, spline_degrees_of_freedom{other.spline_degrees_of_freedom}, interaction_degrees_of_freedom{other.interaction_degrees_of_freedom}, fit_timer_started{false}, cv_fold_has_deadline{false}
 {
 }
 
@@ -592,6 +642,10 @@ APLRRegressor &APLRRegressor::operator=(const APLRRegressor &other)
     preprocess = other.preprocess;
     validation_ratio = other.validation_ratio;
     time_limit = other.time_limit;
+    term_type = other.term_type;
+    interaction_knots = other.interaction_knots;
+    spline_degrees_of_freedom = other.spline_degrees_of_freedom;
+    interaction_degrees_of_freedom = other.interaction_degrees_of_freedom;
     calculate_custom_hessian_function = other.calculate_custom_hessian_function;
     skip_hessian = other.skip_hessian;
     calculate_custom_differentiate2_predictions_wrt_linear_predictor_function = other.calculate_custom_differentiate2_predictions_wrt_linear_predictor_function;
@@ -612,7 +666,7 @@ void APLRRegressor::fit(const MatrixXd &X, const VectorXd &y, const VectorXd &sa
                         const MatrixXd &other_data, const std::vector<double> &predictor_learning_rates,
                         const std::vector<double> &predictor_penalties_for_non_linearity,
                         const std::vector<double> &predictor_penalties_for_interactions,
-                        const std::vector<double> &predictor_min_observations_in_split)
+                        const std::vector<double> &predictor_min_observations_in_split, const std::vector<std::vector<size_t>> &interactions_without_main_effects)
 {
     start_fit_timer();
     if (preprocess)
@@ -646,16 +700,18 @@ void APLRRegressor::fit(const MatrixXd &X, const VectorXd &y, const VectorXd &sa
                      adjusted_prioritized_predictors_indexes, adjusted_monotonic_constraints, group,
                      adjusted_interaction_constraints, other_data, adjusted_predictor_learning_rates,
                      adjusted_predictor_penalties_for_non_linearity, adjusted_predictor_penalties_for_interactions,
-                     adjusted_predictor_min_observations_in_split);
+                     adjusted_predictor_min_observations_in_split,
+                     adjust_interactions_without_main_effects(preprocessor, interactions_without_main_effects));
     }
     else
     {
-        fit_internal(X, y, sample_weight, X_names, cv_observations, prioritized_predictors_indexes, monotonic_constraints, group, interaction_constraints, other_data, predictor_learning_rates, predictor_penalties_for_non_linearity, predictor_penalties_for_interactions, predictor_min_observations_in_split);
+        throw_error_if_interactions_without_main_effects_are_invalid(static_cast<size_t>(X.cols()), interactions_without_main_effects);
+        fit_internal(X, y, sample_weight, X_names, cv_observations, prioritized_predictors_indexes, monotonic_constraints, group, interaction_constraints, other_data, predictor_learning_rates, predictor_penalties_for_non_linearity, predictor_penalties_for_interactions, predictor_min_observations_in_split, interactions_without_main_effects);
     }
 }
 
 void APLRRegressor::fit_internal(const MatrixXd &X, const VectorXd &y, const VectorXd &sample_weight, const std::vector<std::string> &X_names,
-                                 const MatrixXi &cv_observations, const std::vector<size_t> &prioritized_predictors_indexes, const std::vector<int> &monotonic_constraints, const VectorXi &group, const std::vector<std::vector<size_t>> &interaction_constraints, const MatrixXd &other_data, const std::vector<double> &predictor_learning_rates, const std::vector<double> &predictor_penalties_for_non_linearity, const std::vector<double> &predictor_penalties_for_interactions, const std::vector<double> &predictor_min_observations_in_split)
+                                 const MatrixXi &cv_observations, const std::vector<size_t> &prioritized_predictors_indexes, const std::vector<int> &monotonic_constraints, const VectorXi &group, const std::vector<std::vector<size_t>> &interaction_constraints, const MatrixXd &other_data, const std::vector<double> &predictor_learning_rates, const std::vector<double> &predictor_penalties_for_non_linearity, const std::vector<double> &predictor_penalties_for_interactions, const std::vector<double> &predictor_min_observations_in_split, const std::vector<std::vector<size_t>> &interactions_without_main_effects)
 {
     start_fit_timer_if_not_started();
     throw_error_if_loss_function_does_not_exist();
@@ -678,9 +734,11 @@ void APLRRegressor::fit_internal(const MatrixXd &X, const VectorXd &y, const Vec
 
     const CvObservations cv_observations_used{preprocess_cv_observations(cv_observations, y)};
     preprocess_prioritized_predictors_and_interaction_constraints(X, prioritized_predictors_indexes, interaction_constraints);
+    preprocess_interactions_without_main_effects(X, interactions_without_main_effects);
     preprocess_penalties();
     preprocess_predictor_learning_rates_and_penalties(X, predictor_learning_rates, predictor_penalties_for_non_linearity,
                                                       predictor_penalties_for_interactions);
+    throw_error_if_parameters_are_not_supported_for_term_type(prioritized_predictors_indexes);
     preprocess_predictor_min_observations_in_split(X, predictor_min_observations_in_split);
     calculate_min_and_max_predictor_values_in_training(X);
     try
@@ -699,6 +757,8 @@ void APLRRegressor::train_model(const MatrixXd &X, const VectorXd &y, const Vect
                                 const MatrixXd &other_data)
 {
     initialize_multithreading();
+    if (term_type == "spline")
+        create_spline_predictors(X, sample_weight, monotonic_constraints);
     const Eigen::Index num_folds{cv_observations.cols()};
     cv_fold_models.resize(num_folds);
     cv_validation_predictions_all_folds.resize(num_folds);
@@ -737,7 +797,7 @@ void APLRRegressor::fit(const CppDataFrame &X_df, const VectorXd &y, const Vecto
                         const MatrixXd &other_data, const std::vector<double> &predictor_learning_rates,
                         const std::vector<double> &predictor_penalties_for_non_linearity,
                         const std::vector<double> &predictor_penalties_for_interactions,
-                        const std::vector<double> &predictor_min_observations_in_split)
+                        const std::vector<double> &predictor_min_observations_in_split, const std::vector<std::vector<size_t>> &interactions_without_main_effects)
 {
     start_fit_timer();
     std::pair<MatrixXd, std::vector<std::string>> preprocessed_data = preprocess ? preprocessor.fit_transform(X_df, sample_weight) : X_df.to_matrix();
@@ -768,11 +828,13 @@ void APLRRegressor::fit(const CppDataFrame &X_df, const VectorXd &y, const Vecto
                      adjusted_prioritized_predictors_indexes, adjusted_monotonic_constraints, group,
                      adjusted_interaction_constraints, other_data, adjusted_predictor_learning_rates,
                      adjusted_predictor_penalties_for_non_linearity, adjusted_predictor_penalties_for_interactions,
-                     adjusted_predictor_min_observations_in_split);
+                     adjusted_predictor_min_observations_in_split,
+                     adjust_interactions_without_main_effects(preprocessor, interactions_without_main_effects));
     }
     else
     {
-        fit_internal(X, y, sample_weight, X_names, cv_observations, prioritized_predictors_indexes, monotonic_constraints, group, interaction_constraints, other_data, predictor_learning_rates, predictor_penalties_for_non_linearity, predictor_penalties_for_interactions, predictor_min_observations_in_split);
+        throw_error_if_interactions_without_main_effects_are_invalid(static_cast<size_t>(X.cols()), interactions_without_main_effects);
+        fit_internal(X, y, sample_weight, X_names, cv_observations, prioritized_predictors_indexes, monotonic_constraints, group, interaction_constraints, other_data, predictor_learning_rates, predictor_penalties_for_non_linearity, predictor_penalties_for_interactions, predictor_min_observations_in_split, interactions_without_main_effects);
     }
 }
 
@@ -887,6 +949,75 @@ void APLRRegressor::adjust_fit_arguments(const Preprocessor &preprocessor, size_
     adjusted_predictor_penalties_for_non_linearity = adjust_predictor_values(predictor_penalties_for_non_linearity);
     adjusted_predictor_penalties_for_interactions = adjust_predictor_values(predictor_penalties_for_interactions);
     adjusted_predictor_min_observations_in_split = adjust_predictor_values(predictor_min_observations_in_split);
+}
+
+void APLRRegressor::throw_error_if_interactions_without_main_effects_are_invalid(size_t original_columns, const std::vector<std::vector<size_t>> &interactions_without_main_effects)
+{
+    for (auto &interaction : interactions_without_main_effects)
+    {
+        if (std::set<size_t>(interaction.begin(), interaction.end()).size() < 2)
+            throw std::runtime_error("Each entry in interactions_without_main_effects must have at least two different predictor indexes.");
+        for (size_t index : interaction)
+        {
+            if (index >= original_columns)
+                throw std::runtime_error("Illegal predictor index " + std::to_string(index) + " found in interactions_without_main_effects.");
+        }
+    }
+}
+
+// Returns pairs of transformed columns that come from different original columns, and single columns if there is nothing to pair these with
+std::vector<std::vector<size_t>> APLRRegressor::adjust_interactions_without_main_effects(const Preprocessor &preprocessor, const std::vector<std::vector<size_t>> &interactions_without_main_effects)
+{
+    throw_error_if_interactions_without_main_effects_are_invalid(preprocessor.get_original_column_names().size(), interactions_without_main_effects);
+    const std::vector<size_t> original_column_indexes{preprocessor.get_original_column_index_of_each_transformed_column()};
+    std::vector<std::vector<size_t>> output;
+    for (auto &interaction : interactions_without_main_effects)
+    {
+        std::vector<size_t> columns;
+        for (size_t i = 0; i < original_column_indexes.size(); ++i)
+        {
+            if (std::find(interaction.begin(), interaction.end(), original_column_indexes[i]) != interaction.end())
+                columns.push_back(i);
+        }
+        for (size_t i = 0; i < columns.size(); ++i)
+        {
+            output.push_back({columns[i]});
+            for (size_t j = i + 1; j < columns.size(); ++j)
+            {
+                if (original_column_indexes[columns[i]] != original_column_indexes[columns[j]])
+                    output.push_back({columns[i], columns[j]});
+            }
+        }
+    }
+    return output;
+}
+
+// Interactions with more than two predictors can be formed from interactions between two of them
+void APLRRegressor::preprocess_interactions_without_main_effects(const MatrixXd &X, const std::vector<std::vector<size_t>> &interactions_without_main_effects)
+{
+    this->interactions_without_main_effects.clear();
+    main_effect_is_excluded.assign(X.cols(), 0);
+    if (interactions_without_main_effects.empty())
+        return;
+    if (max_interaction_level == 0 || max_interactions == 0)
+        throw std::runtime_error("interactions_without_main_effects cannot be used when max_interaction_level or max_interactions is zero.");
+    std::set<std::pair<size_t, size_t>> pairs;
+    for (auto &interaction : interactions_without_main_effects)
+        for (size_t first : interaction)
+        {
+            if (first >= static_cast<size_t>(X.cols()))
+                throw std::runtime_error("Illegal predictor index " + std::to_string(first) + " found in interactions_without_main_effects.");
+            main_effect_is_excluded[first] = 1;
+            for (size_t second : interaction)
+            {
+                if (first >= second)
+                    continue;
+                if (!interaction_is_allowed(first, second))
+                    throw std::runtime_error("interactions_without_main_effects contains an interaction that interaction_constraints does not allow.");
+                pairs.insert({first, second});
+            }
+        }
+    this->interactions_without_main_effects.assign(pairs.begin(), pairs.end());
 }
 
 void APLRRegressor::preprocess_prioritized_predictors_and_interaction_constraints(
@@ -1017,7 +1148,10 @@ void APLRRegressor::fit_model_for_cv_fold(const MatrixXd &X, const VectorXd &y, 
     define_training_and_validation_sets(X, y, sample_weight, cv_observations_in_fold, group, other_data);
     scale_response_if_using_log_link_function();
     initialize(monotonic_constraints);
-    execute_boosting_steps(fold_index);
+    if (term_type == "spline")
+        execute_spline_boosting_steps(fold_index);
+    else
+        execute_boosting_steps(fold_index);
     print_final_summary();
     find_optimal_m_and_update_model_accordingly();
     merge_similar_terms(X_train);
@@ -1027,7 +1161,9 @@ void APLRRegressor::fit_model_for_cv_fold(const MatrixXd &X, const VectorXd &y, 
     revert_scaling_if_using_log_link_function();
     set_term_coefficients();
     name_terms(X, X_names);
-    VectorXd predictions_validation{predict_internal(X_validation, false)};
+    // Splines can extrapolate poorly and are therefore trained without extrapolation
+    VectorXd predictions_validation{term_type == "spline" ? transform_linear_predictor_to_predictions(calculate_linear_predictor(X_validation, true), link_function, calculate_custom_transform_linear_predictor_to_predictions_function)
+                                                : predict_internal(X_validation, false)};
     cv_validation_predictions_all_folds[fold_index] = predictions_validation;
     cv_y_all_folds[fold_index] = y_validation;
     cv_sample_weight_all_folds[fold_index] = sample_weight_validation;
@@ -1536,6 +1672,7 @@ void APLRRegressor::initialize(const std::vector<int> &monotonic_constraints)
     terms_eligible_current.clear();
     training_cache = std::make_unique<TrainingCache>(X_train, bins);
     necessary_given_terms.clear();
+    create_partners_without_main_effects();
     size_t X_train_cols{static_cast<size_t>(X_train.cols())};
     for (size_t i = 0; i < X_train_cols; ++i)
     {
@@ -2087,6 +2224,7 @@ void APLRRegressor::execute_boosting_step(size_t boosting_step, Eigen::Index fol
                 if (eligible_terms_exist)
                 {
                     estimate_split_point_for_each_term(terms_eligible_current, terms_eligible_current_indexes_for_a_base_term);
+                    prevent_selection_of_excluded_main_effects();
                     best_term_index = find_best_term_index(terms_eligible_current, terms_eligible_current_indexes_for_a_base_term);
                     std::vector<size_t> predictor_index{index};
                     consider_interactions(predictor_index, boosting_step);
@@ -2101,6 +2239,7 @@ void APLRRegressor::execute_boosting_step(size_t boosting_step, Eigen::Index fol
         {
             std::vector<size_t> term_indexes{create_term_indexes(terms_eligible_current)};
             estimate_split_point_for_each_term(terms_eligible_current, term_indexes);
+            prevent_selection_of_excluded_main_effects();
             best_term_index = find_best_term_index(terms_eligible_current, term_indexes);
             consider_interactions(predictor_indexes, boosting_step);
             select_the_best_term_and_update_errors(boosting_step);
@@ -2348,7 +2487,7 @@ size_t APLRRegressor::find_best_term_index(std::vector<Term> &terms, std::vector
 
 void APLRRegressor::consider_interactions(const std::vector<size_t> &available_predictor_indexes, size_t boosting_step)
 {
-    bool consider_interactions{terms.size() > 0 && max_interaction_level > 0 && interactions_eligible < max_interactions && boosting_step >= boosting_steps_before_interactions_are_allowed && std::isless(penalty_for_interactions, 1.0)};
+    bool consider_interactions{(terms.size() > 0 || interactions_without_main_effects.size() > 0) && max_interaction_level > 0 && interactions_eligible < max_interactions && boosting_step >= boosting_steps_before_interactions_are_allowed && std::isless(penalty_for_interactions, 1.0)};
     if (consider_interactions)
     {
         determine_interactions_to_consider(available_predictor_indexes);
@@ -2362,84 +2501,136 @@ void APLRRegressor::consider_interactions(const std::vector<size_t> &available_p
 void APLRRegressor::determine_interactions_to_consider(const std::vector<size_t> &available_predictor_indexes)
 {
     interactions_to_consider = std::vector<Term>();
-    bool monotonic_constraints_provided{monotonic_constraints.size() > 0};
-    bool interaction_constraints_provided{interaction_constraints.size() > 0};
 
-    VectorXi indexes_for_terms_to_consider_as_interaction_partners{find_indexes_for_terms_to_consider_as_interaction_partners()};
-    interactions_to_consider.reserve(available_predictor_indexes.size() * static_cast<size_t>(indexes_for_terms_to_consider_as_interaction_partners.size()));
-    for (auto &model_term_index : indexes_for_terms_to_consider_as_interaction_partners)
+    if (terms.size() > 0)
     {
-        Term model_term_without_given_terms{terms[model_term_index]};
-        model_term_without_given_terms.given_terms.clear();
-        model_term_without_given_terms.cleanup_when_this_term_was_added_as_a_given_term();
-        Term model_term_with_added_given_term{terms[model_term_index]};
-        bool model_term_without_given_terms_can_be_a_given_term{
-            model_term_without_given_terms.get_monotonic_constraint() == 0 || monotonic_constraints_ignore_interactions == true};
-        if (model_term_without_given_terms_can_be_a_given_term)
-            model_term_with_added_given_term.given_terms.push_back(model_term_without_given_terms);
-        Term term_with_necessary_given_terms;
-        add_necessary_given_terms_to_interaction(term_with_necessary_given_terms, model_term_with_added_given_term);
-
-        for (auto &new_term_index : available_predictor_indexes)
+        VectorXi indexes_for_terms_to_consider_as_interaction_partners{find_indexes_for_terms_to_consider_as_interaction_partners()};
+        interactions_to_consider.reserve(available_predictor_indexes.size() * static_cast<size_t>(indexes_for_terms_to_consider_as_interaction_partners.size()));
+        for (auto &model_term_index : indexes_for_terms_to_consider_as_interaction_partners)
         {
-            bool term_is_eligible{terms_eligible_current[new_term_index].ineligible_boosting_steps == 0};
-            if (term_is_eligible)
-            {
-                Term interaction{Term(new_term_index)};
-                if (monotonic_constraints_provided)
-                    interaction.set_monotonic_constraint(monotonic_constraints[new_term_index]);
-                interaction.given_terms = term_with_necessary_given_terms.given_terms;
-                bool interaction_only_uses_one_base_term{interaction.get_interaction_level() == 0};
-                if (interaction_only_uses_one_base_term)
-                    continue;
-                if (interaction_constraints_provided)
-                {
-                    bool interaction_violates_constraints{true};
-                    bool interaction_found_in_at_least_one_interaction_combination{false};
-                    for (auto &legal_interaction_combination : interaction_constraints)
-                    {
-                        InteractionConstraintsTest interaction_constraints_test{interaction.test_interaction_constraints(legal_interaction_combination)};
-                        if (interaction_constraints_test.at_least_one_term_found_in_combination)
-                            interaction_found_in_at_least_one_interaction_combination = true;
-                        if (interaction_constraints_test.term_adheres_to_combination)
-                            interaction_violates_constraints = false;
-                    }
-                    interaction_violates_constraints = interaction_found_in_at_least_one_interaction_combination && interaction_violates_constraints;
-                    if (interaction_violates_constraints)
-                        continue;
-                }
-                bool interaction_is_invalid{interaction.given_terms.size() == 0};
-                if (interaction_is_invalid)
-                    continue;
-                bool interaction_level_is_too_high{interaction.get_interaction_level() > max_interaction_level};
-                if (interaction_level_is_too_high)
-                    continue;
-                bool interaction_is_already_in_the_model{false};
-                for (auto &term : terms)
-                {
-                    if (interaction == term)
-                    {
-                        interaction_is_already_in_the_model = true;
-                        break;
-                    }
-                }
-                if (interaction_is_already_in_the_model)
-                    continue;
-                bool interaction_already_exists_in_terms_eligible_current{false};
-                for (auto &term_eligible_current : terms_eligible_current)
-                {
-                    if (interaction.base_term == term_eligible_current.base_term && Term::equals_given_terms(interaction, term_eligible_current))
-                    {
-                        interaction_already_exists_in_terms_eligible_current = true;
-                        break;
-                    }
-                }
-                if (interaction_already_exists_in_terms_eligible_current)
-                    continue;
-                interactions_to_consider.push_back(interaction);
-            }
+            Term model_term_without_given_terms{terms[model_term_index]};
+            model_term_without_given_terms.given_terms.clear();
+            model_term_without_given_terms.cleanup_when_this_term_was_added_as_a_given_term();
+            Term model_term_with_added_given_term{terms[model_term_index]};
+            bool model_term_without_given_terms_can_be_a_given_term{
+                model_term_without_given_terms.get_monotonic_constraint() == 0 || monotonic_constraints_ignore_interactions == true};
+            if (model_term_without_given_terms_can_be_a_given_term)
+                model_term_with_added_given_term.given_terms.push_back(model_term_without_given_terms);
+            Term term_with_necessary_given_terms;
+            add_necessary_given_terms_to_interaction(term_with_necessary_given_terms, model_term_with_added_given_term);
+            for (auto &new_term_index : available_predictor_indexes)
+                consider_interaction(new_term_index, term_with_necessary_given_terms.given_terms);
         }
     }
+
+    // The predictors in these interactions cannot become interaction partners by first being included as main effects
+    if (linear_effects_only_in_this_boosting_step)
+        return;
+    for (auto &pair : interactions_without_main_effects)
+        for (auto &predictors : {pair, std::make_pair(pair.second, pair.first)})
+        {
+            const size_t new_term_index{predictors.first};
+            const size_t partner{predictors.second};
+            const bool new_term_is_available{std::find(available_predictor_indexes.begin(), available_predictor_indexes.end(), new_term_index) != available_predictor_indexes.end()};
+            const bool partner_can_be_a_given_term{monotonic_constraints.empty() || monotonic_constraints[partner] == 0 || monotonic_constraints_ignore_interactions};
+            if (!new_term_is_available || !partner_can_be_a_given_term || is_approximately_zero(predictor_learning_rates[partner]))
+                continue;
+            std::vector<Term> given_terms{partners_without_main_effects[partner]};
+            const Term &latest_main_effect{terms_eligible_current[partner]};
+            if (std::isfinite(latest_main_effect.split_point))
+                given_terms.push_back(Term(partner, {}, latest_main_effect.split_point, latest_main_effect.direction_right));
+            for (auto &given_term : given_terms)
+                consider_interaction(new_term_index, {given_term});
+        }
+}
+
+void APLRRegressor::consider_interaction(size_t new_term_index, const std::vector<Term> &given_terms)
+{
+    bool term_is_eligible{terms_eligible_current[new_term_index].ineligible_boosting_steps == 0};
+    if (!term_is_eligible)
+        return;
+    Term interaction{Term(new_term_index)};
+    interaction.given_terms = given_terms;
+    if (monotonic_constraints.size() > 0)
+        interaction.set_monotonic_constraint(monotonic_constraints[new_term_index]);
+    bool interaction_only_uses_one_base_term{interaction.get_interaction_level() == 0};
+    if (interaction_only_uses_one_base_term)
+        return;
+    if (interaction_constraints.size() > 0)
+    {
+        bool interaction_violates_constraints{true};
+        bool interaction_found_in_at_least_one_interaction_combination{false};
+        for (auto &legal_interaction_combination : interaction_constraints)
+        {
+            InteractionConstraintsTest interaction_constraints_test{interaction.test_interaction_constraints(legal_interaction_combination)};
+            if (interaction_constraints_test.at_least_one_term_found_in_combination)
+                interaction_found_in_at_least_one_interaction_combination = true;
+            if (interaction_constraints_test.term_adheres_to_combination)
+                interaction_violates_constraints = false;
+        }
+        interaction_violates_constraints = interaction_found_in_at_least_one_interaction_combination && interaction_violates_constraints;
+        if (interaction_violates_constraints)
+            return;
+    }
+    bool interaction_level_is_too_high{interaction.get_interaction_level() > max_interaction_level};
+    if (interaction_level_is_too_high)
+        return;
+    for (auto &term : terms)
+    {
+        bool interaction_is_already_in_the_model{interaction == term};
+        if (interaction_is_already_in_the_model)
+            return;
+    }
+    for (auto &term_eligible_current : terms_eligible_current)
+    {
+        bool interaction_already_exists_in_terms_eligible_current{interaction.base_term == term_eligible_current.base_term && Term::equals_given_terms(interaction, term_eligible_current)};
+        if (interaction_already_exists_in_terms_eligible_current)
+            return;
+    }
+    interactions_to_consider.push_back(interaction);
+}
+
+// Given terms for interactions between predictors that cannot have main effects. The split points are quantiles, or all values if there are few.
+void APLRRegressor::create_partners_without_main_effects()
+{
+    partners_without_main_effects.clear();
+    const size_t max_split_points{8};
+    for (auto &pair : interactions_without_main_effects)
+        for (size_t predictor : {pair.first, pair.second})
+        {
+            if (partners_without_main_effects.count(predictor) > 0)
+                continue;
+            VectorXd values{X_train.col(predictor)};
+            std::sort(values.data(), values.data() + values.size());
+            std::vector<double> split_points(values.data(), values.data() + values.size());
+            split_points.erase(std::unique(split_points.begin(), split_points.end()), split_points.end());
+            if (split_points.size() > max_split_points)
+            {
+                split_points.clear();
+                for (size_t i = 1; i <= max_split_points; ++i)
+                    split_points.push_back(values[static_cast<Eigen::Index>(i * static_cast<size_t>(values.size() - 1) / (max_split_points + 1))]);
+                split_points.erase(std::unique(split_points.begin(), split_points.end()), split_points.end());
+            }
+            std::vector<Term> partners;
+            for (double split_point : split_points)
+            {
+                if (split_point < values[values.size() - 1])
+                    partners.push_back(Term(predictor, {}, split_point, true));
+                if (split_point > values[0])
+                    partners.push_back(Term(predictor, {}, split_point, false));
+            }
+            partners_without_main_effects[predictor] = partners;
+        }
+}
+
+// These main effects are still estimated, because their split points are used in interactions
+void APLRRegressor::prevent_selection_of_excluded_main_effects()
+{
+    if (round_robin_update_of_existing_terms)
+        return;
+    for (size_t predictor = 0; predictor < main_effect_is_excluded.size(); ++predictor)
+        if (main_effect_is_excluded[predictor])
+            terms_eligible_current[predictor].split_point_search_errors_sum = std::numeric_limits<double>::infinity();
 }
 
 VectorXi APLRRegressor::find_indexes_for_terms_to_consider_as_interaction_partners()
@@ -3074,6 +3265,11 @@ void APLRRegressor::set_term_names(const std::vector<std::string> &X_names)
 
     for (size_t i = 0; i < terms.size(); ++i)
     {
+        if (terms[i].spline)
+        {
+            terms[i].name = compute_spline_name(terms[i], X_names);
+            continue;
+        }
         terms[i].name = compute_raw_base_term_name(terms[i], X_names[terms[i].base_term]);
         bool term_has_given_terms{terms[i].given_terms.size() > 0};
         if (term_has_given_terms)
@@ -3145,6 +3341,14 @@ std::string APLRRegressor::compute_raw_base_term_name(const Term &term, const st
             name = "min(" + X_name + sign + std::to_string(temp_split_point) + ",0)";
     }
     return name;
+}
+
+std::string APLRRegressor::compute_spline_name(const Term &term, const std::vector<std::string> &X_names)
+{
+    std::string predictors{X_names[term.base_term]};
+    if (term.spline->is_interaction())
+        predictors += ", " + X_names[term.given_terms[0].base_term];
+    return (term.spline->is_interaction() ? "tensor_spline(" : "spline(") + predictors + ")";
 }
 
 VectorXd APLRRegressor::calculate_feature_importance_internal(const MatrixXd &X, const VectorXd &sample_weight, bool cap_predictions_to_minmax_in_training)
@@ -3428,6 +3632,11 @@ void APLRRegressor::create_terms(const MatrixXd &X)
         terms.insert(terms.end(), std::make_move_iterator(cv_fold_model.terms.begin()), std::make_move_iterator(cv_fold_model.terms.end()));
         std::vector<Term>().swap(cv_fold_model.terms);
     }
+    if (term_type == "spline")
+    {
+        merge_splines();
+        merge_linear_effects_into_splines(X);
+    }
     merge_similar_terms(X);
     remove_unused_terms();
 }
@@ -3486,10 +3695,13 @@ void APLRRegressor::compute_cv_error()
 
 void APLRRegressor::concatenate_validation_error_steps()
 {
-    validation_error_steps = MatrixXd(validation_error_steps.rows(), cv_fold_models.size());
+    Eigen::Index rows{0}; // Differs between folds when using splines
+    for (auto &cv_fold_model : cv_fold_models)
+        rows = std::max(rows, cv_fold_model.validation_error_steps.rows());
+    validation_error_steps = MatrixXd::Constant(rows, cv_fold_models.size(), std::numeric_limits<double>::infinity());
     for (auto &cv_fold_model : cv_fold_models)
     {
-        validation_error_steps.col(cv_fold_model.fold_index) = cv_fold_model.validation_error_steps;
+        validation_error_steps.col(cv_fold_model.fold_index).head(cv_fold_model.validation_error_steps.rows()) = cv_fold_model.validation_error_steps;
     }
 }
 
@@ -3557,6 +3769,10 @@ void APLRRegressor::additional_cleanup_after_creating_final_model()
     predictor_indexes.clear();
     prioritized_predictors_indexes.clear();
     interaction_constraints.clear();
+    interactions_without_main_effects.clear();
+    main_effect_is_excluded.clear();
+    partners_without_main_effects.clear();
+    spline_predictors.clear();
 }
 
 VectorXd APLRRegressor::predict_internal(const MatrixXd &X, bool cap_predictions_to_minmax_in_training)
@@ -3813,8 +4029,20 @@ std::vector<double> APLRRegressor::compute_split_points(size_t predictor_index, 
     std::vector<double> split_points;
     size_t max_potential_split_points{(relevant_term_indexes.size() * 3 + 2) * 3};
     split_points.reserve(max_potential_split_points);
+    bool has_splines{false};
     for (auto &relevant_term_index : relevant_term_indexes)
     {
+        const Term &term_with_spline{terms[relevant_term_index]};
+        if (term_with_spline.spline)
+        {
+            const Spline &spline{*term_with_spline.spline};
+            const VectorXd &knots{term_with_spline.base_term == predictor_index ? spline.knots : spline.other_knots};
+            const SplineScale &scale{term_with_spline.base_term == predictor_index ? spline.scale : spline.other_scale};
+            for (const double knot : knots)
+                split_points.push_back(scale.transform_back(knot));
+            has_splines = true;
+            continue;
+        }
         bool split_point_exits{std::isfinite(terms[relevant_term_index].split_point)};
         bool base_term_is_appropriate{terms[relevant_term_index].base_term == predictor_index};
         if (split_point_exits && base_term_is_appropriate)
@@ -3835,7 +4063,7 @@ std::vector<double> APLRRegressor::compute_split_points(size_t predictor_index, 
     split_points.push_back(max_predictor_values_in_training[predictor_index]);
     split_points = remove_duplicate_elements_from_vector(split_points);
 
-    if (split_points.size() < 2)
+    if (split_points.size() < 2 || has_splines) // Splines do not have sudden changes in slope at the knots
         return split_points;
 
     VectorXd split_point_increments{VectorXd(split_points.size() - 1)};
@@ -3870,6 +4098,15 @@ VectorXd APLRRegressor::compute_contribution_to_linear_predictor_from_specific_t
     for (auto &term_index_used : term_indexes)
     {
         auto &term = terms[term_index_used];
+        if (term.spline)
+        {
+            VectorXd values{term.spline->is_interaction() ? term.spline->calculate(X.col(X_map[term.base_term]), X.col(X_map[term.given_terms[0].base_term]), cap_terms_to_minmax_in_training)
+                                                          : term.spline->calculate(X.col(X_map[term.base_term]), cap_terms_to_minmax_in_training)};
+            if (cap_terms_to_minmax_in_training)
+                term.cap_values_to_minmax_in_training(values);
+            contribution_from_specific_terms += term.coefficient * values;
+            continue;
+        }
         VectorXd values_from_this_term = term.calculate_without_interactions(X.col(X_map[term.base_term]));
         for (auto &given_term : term.given_terms)
         {
@@ -4069,3 +4306,5 @@ void APLRRegressor::emit_progress_message(const std::string &message)
         }
     }
 }
+
+#include "SplineTraining.h"

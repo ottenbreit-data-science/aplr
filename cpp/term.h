@@ -3,11 +3,13 @@
 #include <limits>
 #include <functional>
 #include <vector>
+#include <memory>
 #include <algorithm>
 #include "../dependencies/eigen-3.4.0/Eigen/Dense"
 #include "functions.h"
 #include "constants.h"
 #include "TrainingCache.h"
+#include "Spline.h"
 
 using namespace Eigen;
 
@@ -96,6 +98,8 @@ public:
     double min_value_in_training{NAN_DOUBLE}; // NaN means no limit, for example in models saved by earlier versions
     double max_value_in_training{NAN_DOUBLE};
     std::string predictor_affiliation;
+    // If present then the values are those of the spline. The predictors are base_term and, for interactions, the base_term of the only given term.
+    std::shared_ptr<Spline> spline;
 
     Term(size_t base_term = 0, const std::vector<Term> &given_terms = std::vector<Term>(0), double split_point = NAN_DOUBLE, bool direction_right = false, double coefficient = 0);
     Term(const Term &other);
@@ -140,7 +144,7 @@ Term::Term(const Term &other)
       ineligible_boosting_steps{0}, can_be_used_as_a_given_term{other.can_be_used_as_a_given_term}, monotonic_constraint{other.monotonic_constraint},
       interaction_constraint{other.interaction_constraint}, estimated_term_importance{other.estimated_term_importance},
       min_value_in_training{other.min_value_in_training}, max_value_in_training{other.max_value_in_training},
-      predictor_affiliation{other.predictor_affiliation}
+      predictor_affiliation{other.predictor_affiliation}, spline{other.spline}
 {
 }
 
@@ -152,7 +156,7 @@ Term::Term(Term &&other) noexcept
       split_point_search_errors_sum{other.split_point_search_errors_sum}, mean_of_values{other.mean_of_values}, ineligible_boosting_steps{other.ineligible_boosting_steps},
       can_be_used_as_a_given_term{other.can_be_used_as_a_given_term}, estimated_term_importance{other.estimated_term_importance},
       min_value_in_training{other.min_value_in_training}, max_value_in_training{other.max_value_in_training},
-      predictor_affiliation{std::move(other.predictor_affiliation)}
+      predictor_affiliation{std::move(other.predictor_affiliation)}, spline{std::move(other.spline)}
 {
 }
 
@@ -164,6 +168,8 @@ bool Term::equals_not_comparing_given_terms(const Term &p1, const Term &p2)
 {
     if (p1.base_term != p2.base_term)
         return false;
+    if (p1.spline || p2.spline)
+        return p1.spline == p2.spline;
     return (is_approximately_equal(p1.split_point, p2.split_point) && p1.direction_right == p2.direction_right) || (std::isnan(p1.split_point) && std::isnan(p2.split_point));
 }
 
@@ -486,6 +492,15 @@ void Term::mark_rows_where_this_term_is_zero(const MatrixXd &X, std::vector<char
 
 VectorXd Term::calculate(const MatrixXd &X, bool cap_to_minmax_in_training)
 {
+    if (spline)
+    {
+        VectorXd values{spline->is_interaction() ? spline->calculate(X.col(base_term), X.col(given_terms[0].base_term), cap_to_minmax_in_training)
+                                                 : spline->calculate(X.col(base_term), cap_to_minmax_in_training)};
+        if (cap_to_minmax_in_training)
+            cap_values_to_minmax_in_training(values);
+        return values;
+    }
+
     VectorXd values{calculate_without_interactions(X.col(base_term))};
 
     bool has_given_terms{given_terms.size() > 0};
@@ -507,18 +522,22 @@ VectorXd Term::calculate(const MatrixXd &X, bool cap_to_minmax_in_training)
 
 void Term::find_min_and_max_value_in_training(const MatrixXd &X)
 {
-    const VectorXd values{calculate(X)};
+    min_value_in_training = NAN_DOUBLE;
+    max_value_in_training = NAN_DOUBLE;
+    // Splines were fitted in one of the cross-validation folds and should not extrapolate to the other observations
+    const VectorXd values{calculate(X, static_cast<bool>(spline))};
     min_value_in_training = values.minCoeff();
     max_value_in_training = values.maxCoeff();
 }
 
 void Term::cap_values_to_minmax_in_training(VectorXd &values) const
 {
-    const double lowest{min_value_in_training};
-    const double highest{max_value_in_training};
+    // NaN means no limit. Comparing with NaN in the loop is not safe, because MSVC on ARM64 then makes all values NaN.
+    const double lowest{std::isnan(min_value_in_training) ? -std::numeric_limits<double>::infinity() : min_value_in_training};
+    const double highest{std::isnan(max_value_in_training) ? std::numeric_limits<double>::infinity() : max_value_in_training};
     double *data{values.data()};
     const Eigen::Index size{values.size()};
-    // Without branches in order to be fast. Comparisons with NaN are false, so NaN values are kept and NaN limits have no effect.
+    // Without branches in order to be fast. NaN values are kept.
     for (Eigen::Index i = 0; i < size; ++i)
     {
         const double value{data[i] < lowest ? lowest : data[i]};
