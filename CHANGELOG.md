@@ -2,6 +2,45 @@
 
 All notable changes to this project will be documented in this file.
 
+## [11.0.0] - 2027-01-02
+
+Splines are now the default. They also have better default settings, use less memory and are easier to tune.
+
+### Breaking Changes
+- **Splines Are the Default:** The default `term_type` in `APLRRegressor` and `APLRClassifier` is now `"spline"` instead of `"aplr"`. To get the same models as before, use `term_type="aplr"`:
+  - **In your own code:** Add `term_type="aplr"` if you use `prioritized_predictors_indexes`, which splines do not support. Training otherwise stops with an error.
+  - **In `APLRTuner`:** Add `"term_type": ["aplr"]` to your dictionary if you want piecewise linear terms. A dictionary without `term_type` now only trains splines. `ridge_penalty` has no effect on them, and `min_observations_in_split` rarely matters.
+  - **Saved models:** These work as before and keep their `term_type`.
+- **New Default Settings for Splines:** Models with `term_type="spline"` change when they are trained again. Specify the old values to get the same models as before:
+
+  | Parameter | Before | Now |
+  |---|---|---|
+  | `spline_degrees_of_freedom` | `3.0` | `0.0` (chosen automatically: 3, 4 or 6) |
+  | `interaction_degrees_of_freedom` | `6.0` | `0.0` (twice the value for main effects, as before) |
+
+### Should You Use Splines or Piecewise Linear Terms?
+It depends on the data, so try both if you can. `APLRTuner` does this by default. Splines were compared with piecewise linear terms on 69 benchmark datasets with up to 100000 training observations, which were not used to choose the new automatic settings:
+- **Prediction error:** 2.9% lower on average with splines, but only 0.3% lower on a typical dataset (the median). The average depends much on a few datasets, and is 1.7% without the one that improved the most. Splines were more than 1% better on 30 datasets and more than 1% worse on 15. The difference on a single dataset was from 57% lower to 36% higher.
+- **Interpretation:** Splines gave about 40% fewer main effects and interactions, and these have no kinks. However, main effects changed direction more often, 2.9 times instead of 0.7 on average. Try a lower `spline_degrees_of_freedom` if they are too wiggly.
+- **Training time:** 34% lower in total with splines, because they were much faster on some of the datasets that take the longest. On a typical dataset, the training time was about the same, and splines were slower on about half of the datasets.
+
+These figures may be slightly optimistic, because the same datasets were also used to evaluate an earlier version of the new settings.
+
+Compared with the previous default settings for splines, the error was 2.1% lower on average and 0.2% lower on a typical dataset, and training took 34% less time in total. Main effects change direction more often than before, 2.9 times instead of 1.6 on average.
+
+### Added
+- **Automatic Degrees of Freedom:** When `spline_degrees_of_freedom` is `0`, the value depends on how much information there is in the response. Use the new method `get_degrees_of_freedom_used` to see the values that were used. The API reference describes the rule.
+- **`interaction_degrees_of_freedom_multiplier`:** Decides how important interactions are compared to main effects. The default is 2. Higher values usually make interactions more important. It is not used if `interaction_degrees_of_freedom` is specified.
+- **Separate Searches in `APLRTuner`:** `parameters` can now also be a list of dictionaries, for example one for each `term_type`.
+
+### Changed
+- **Less Memory for Splines:** Training with splines used 34% to 54% less memory than before in tests with 2 to 7.5 million values in `X`, and less than piecewise linear terms. Training is not slower, and the models are the same when the settings are the same.
+- **Better Search for Splines in `APLRTuner`:** The default search trains 33 models instead of 27. For splines, it now tunes `spline_degrees_of_freedom` (3, 4 and 6), `interaction_degrees_of_freedom_multiplier` (1 and 2) and `penalty_for_interactions` (0, 0.5 and 1). Combinations that give identical models are only trained once. The search for piecewise linear terms is the same as before.
+- **Updated Examples and Presentation:** These now show how to tune each type of term separately.
+
+### Fixed
+- **Splines Without Interactions:** `penalty_for_interactions=1.0` now always gives a model without interactions, as documented. Splines could previously still have interactions if `predictor_penalties_for_interactions` was provided to `fit`.
+
 ## [10.30.0] - 2026-12-31
 
 ### Added

@@ -1,4 +1,4 @@
-from typing import Any, Callable, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 import numpy as np
 import pandas as pd
 import aplr_cpp
@@ -201,10 +201,11 @@ class APLRRegressor(RegressorMixin, BaseEstimator):
             Callable[[FloatVector], FloatVector]
         ] = None,
         time_limit: float = np.nan,
-        term_type: str = "aplr",
+        term_type: str = "spline",
         interaction_knots: int = 10,
-        spline_degrees_of_freedom: float = 3.0,
-        interaction_degrees_of_freedom: float = 6.0,
+        spline_degrees_of_freedom: float = 0.0,
+        interaction_degrees_of_freedom: float = 0.0,
+        interaction_degrees_of_freedom_multiplier: float = 2.0,
     ):
         self.m = m
         self.v = v
@@ -265,6 +266,7 @@ class APLRRegressor(RegressorMixin, BaseEstimator):
         self.interaction_knots = interaction_knots
         self.spline_degrees_of_freedom = spline_degrees_of_freedom
         self.interaction_degrees_of_freedom = interaction_degrees_of_freedom
+        self.interaction_degrees_of_freedom_multiplier = interaction_degrees_of_freedom_multiplier
 
         # Creating aplr_cpp and setting parameters
         self.APLRRegressor = aplr_cpp.APLRRegressor()
@@ -345,6 +347,9 @@ class APLRRegressor(RegressorMixin, BaseEstimator):
         )
         self.APLRRegressor.interaction_degrees_of_freedom = (
             self.interaction_degrees_of_freedom
+        )
+        self.APLRRegressor.interaction_degrees_of_freedom_multiplier = (
+            self.interaction_degrees_of_freedom_multiplier
         )
 
     def fit(
@@ -511,6 +516,16 @@ class APLRRegressor(RegressorMixin, BaseEstimator):
 
     def get_optimal_m(self) -> int:
         return self.APLRRegressor.get_optimal_m()
+
+    def get_degrees_of_freedom_used(self) -> Tuple[float, float]:
+        """
+        Returns the degrees of freedom that were used in training for main effects and interactions.
+        Both are NaN if the model has not been trained with term_type "spline".
+        """
+        return (
+            self.APLRRegressor.spline_degrees_of_freedom_used,
+            self.APLRRegressor.interaction_degrees_of_freedom_used,
+        )
 
     def get_validation_tuning_metric(self) -> str:
         return self.APLRRegressor.get_validation_tuning_metric()
@@ -798,6 +813,7 @@ class APLRRegressor(RegressorMixin, BaseEstimator):
             "interaction_knots": self.interaction_knots,
             "spline_degrees_of_freedom": self.spline_degrees_of_freedom,
             "interaction_degrees_of_freedom": self.interaction_degrees_of_freedom,
+            "interaction_degrees_of_freedom_multiplier": self.interaction_degrees_of_freedom_multiplier,
         }
 
     # For sklearn
@@ -832,8 +848,9 @@ class APLRRegressor(RegressorMixin, BaseEstimator):
             state["time_limit"] = np.nan
         state.setdefault("term_type", "aplr")
         state.setdefault("interaction_knots", 10)
-        state.setdefault("spline_degrees_of_freedom", 3.0)
-        state.setdefault("interaction_degrees_of_freedom", 6.0)
+        state.setdefault("spline_degrees_of_freedom", 0.0)
+        state.setdefault("interaction_degrees_of_freedom", 0.0)
+        state.setdefault("interaction_degrees_of_freedom_multiplier", 2.0)
         self.__dict__.update(state)
         self.__set_params_cpp()
 
@@ -872,10 +889,11 @@ class APLRClassifier(ClassifierMixin, BaseEstimator):
         preprocess: bool = True,
         validation_ratio: float = np.nan,
         time_limit: float = np.nan,
-        term_type: str = "aplr",
+        term_type: str = "spline",
         interaction_knots: int = 10,
-        spline_degrees_of_freedom: float = 3.0,
-        interaction_degrees_of_freedom: float = 6.0,
+        spline_degrees_of_freedom: float = 0.0,
+        interaction_degrees_of_freedom: float = 0.0,
+        interaction_degrees_of_freedom_multiplier: float = 2.0,
     ):
         self.m = m
         self.v = v
@@ -910,6 +928,7 @@ class APLRClassifier(ClassifierMixin, BaseEstimator):
         self.interaction_knots = interaction_knots
         self.spline_degrees_of_freedom = spline_degrees_of_freedom
         self.interaction_degrees_of_freedom = interaction_degrees_of_freedom
+        self.interaction_degrees_of_freedom_multiplier = interaction_degrees_of_freedom_multiplier
 
         # Creating aplr_cpp and setting parameters
         self.APLRClassifier = aplr_cpp.APLRClassifier()
@@ -956,6 +975,9 @@ class APLRClassifier(ClassifierMixin, BaseEstimator):
         )
         self.APLRClassifier.interaction_degrees_of_freedom = (
             self.interaction_degrees_of_freedom
+        )
+        self.APLRClassifier.interaction_degrees_of_freedom_multiplier = (
+            self.interaction_degrees_of_freedom_multiplier
         )
 
     def fit(
@@ -1081,6 +1103,7 @@ class APLRClassifier(ClassifierMixin, BaseEstimator):
             interaction_knots=self.interaction_knots,
             spline_degrees_of_freedom=self.spline_degrees_of_freedom,
             interaction_degrees_of_freedom=self.interaction_degrees_of_freedom,
+            interaction_degrees_of_freedom_multiplier=self.interaction_degrees_of_freedom_multiplier,
         )
 
         logit_model_py.APLRRegressor = logit_model_cpp
@@ -1138,6 +1161,7 @@ class APLRClassifier(ClassifierMixin, BaseEstimator):
             "interaction_knots": self.interaction_knots,
             "spline_degrees_of_freedom": self.spline_degrees_of_freedom,
             "interaction_degrees_of_freedom": self.interaction_degrees_of_freedom,
+            "interaction_degrees_of_freedom_multiplier": self.interaction_degrees_of_freedom_multiplier,
         }
 
     # For sklearn
@@ -1163,8 +1187,9 @@ class APLRClassifier(ClassifierMixin, BaseEstimator):
             state["time_limit"] = np.nan
         state.setdefault("term_type", "aplr")
         state.setdefault("interaction_knots", 10)
-        state.setdefault("spline_degrees_of_freedom", 3.0)
-        state.setdefault("interaction_degrees_of_freedom", 6.0)
+        state.setdefault("spline_degrees_of_freedom", 0.0)
+        state.setdefault("interaction_degrees_of_freedom", 0.0)
+        state.setdefault("interaction_degrees_of_freedom_multiplier", 2.0)
         self.__dict__.update(state)
         self.__set_params_cpp()
 
@@ -1172,32 +1197,61 @@ class APLRClassifier(ClassifierMixin, BaseEstimator):
 class APLRTuner:
     def __init__(
         self,
-        parameters: Dict[str, List[Any]] = {
-            "m": [10000],
-            "v": [0.5],
-            "max_interaction_level": [1],
-            "penalty_for_interactions": [0.0, 0.5, 1.0],
-            "min_observations_in_split": [0.3, 0.4, 0.5],
-            "ridge_penalty": [0, 0.0001],
-            "term_type": ["aplr", "spline"],
-        },
+        parameters: Union[Dict[str, List[Any]], List[Dict[str, List[Any]]]] = [
+            {
+                "term_type": ["aplr"],
+                "m": [10000],
+                "v": [0.5],
+                "max_interaction_level": [1],
+                "penalty_for_interactions": [0.0, 0.5, 1.0],
+                "min_observations_in_split": [0.3, 0.4, 0.5],
+                "ridge_penalty": [0, 0.0001],
+            },
+            {
+                "term_type": ["spline"],
+                "m": [10000],
+                "v": [0.5],
+                "max_interaction_level": [1],
+                "spline_degrees_of_freedom": [3.0, 4.0, 6.0],
+                "interaction_degrees_of_freedom_multiplier": [1.0, 2.0],
+                "penalty_for_interactions": [0.0, 0.5, 1.0],
+            },
+        ],
         is_regressor: bool = True,
         sequential_tuning: bool = False,
     ):
         self.parameters = parameters
         self.is_regressor = is_regressor
         self.sequential_tuning = sequential_tuning
+        parameter_sets = self._get_parameter_sets()
         if self.sequential_tuning:
-            if not isinstance(parameters, dict):
-                raise ValueError(
-                    "sequential_tuning=True requires parameters to be a dictionary"
-                )
             self.parameter_grid = []
         else:
-            self.parameter_grid = self._create_parameter_grid()
+            self.parameter_grid = [
+                params
+                for parameter_set in parameter_sets
+                for params in self._create_parameter_grid(parameter_set)
+            ]
 
-    def _create_parameter_grid(self) -> List[Dict[str, Any]]:
-        items = sorted(self.parameters.items())
+    def _get_parameter_sets(self) -> List[Dict[str, List[Any]]]:
+        """Each dictionary is a separate search."""
+        parameter_sets = (
+            [self.parameters] if isinstance(self.parameters, dict) else self.parameters
+        )
+        if (
+            not isinstance(parameter_sets, (list, tuple))
+            or not parameter_sets
+            or not all(isinstance(p, dict) for p in parameter_sets)
+        ):
+            raise ValueError(
+                "parameters must be a dictionary or a non-empty list of dictionaries"
+            )
+        return list(parameter_sets)
+
+    def _create_parameter_grid(
+        self, parameter_set: Dict[str, List[Any]]
+    ) -> List[Dict[str, Any]]:
+        items = sorted(parameter_set.items())
         keys, values = zip(*items)
         grid = []
         combinations_in_grid = set()
@@ -1223,75 +1277,95 @@ class APLRTuner:
         :param identifiers: For each parameter, something hashable that identifies its value.
         """
         identifiers = dict(identifiers)
-        if params.get("term_type") == "spline":
+        term_type = params.get("term_type", "spline")
+        if term_type == "spline":
             identifiers.pop("ridge_penalty", None)
-            if params.get("max_interaction_level", 1) >= 1:
-                identifiers["max_interaction_level"] = "interactions"
+            has_interactions = (
+                params.get("max_interaction_level", 1) >= 1
+                and params.get("penalty_for_interactions", 0.5) < 1
+            )
+            identifiers["max_interaction_level"] = has_interactions
+            if not has_interactions:
+                for name in (
+                    "penalty_for_interactions",
+                    "interaction_degrees_of_freedom",
+                    "interaction_degrees_of_freedom_multiplier",
+                    "interaction_knots",
+                ):
+                    identifiers.pop(name, None)
+            elif params.get("interaction_degrees_of_freedom", 0) != 0:
+                identifiers.pop("interaction_degrees_of_freedom_multiplier", None)
+        elif term_type == "aplr":
+            for name in (
+                "spline_degrees_of_freedom",
+                "interaction_degrees_of_freedom",
+                "interaction_degrees_of_freedom_multiplier",
+                "interaction_knots",
+            ):
+                identifiers.pop(name, None)
         return tuple(sorted(identifiers.items(), key=lambda item: item[0]))
 
     def fit(self, X: Union[pd.DataFrame, FloatMatrix], y: FloatVector, **kwargs):
         self.cv_results: List[Dict[str, Any]] = []
         self.best_model = None
-        best_validation_result = np.inf
+        self._best_validation_result = np.inf
 
         if self.sequential_tuning:
-            keys = self.parameters.keys()
-            current_params = {k: self.parameters[k][0] for k in keys}
             results_cache = {}
-
-            for key in keys:
-                best_val_for_key = current_params[key]
-                min_error_for_key = np.inf
-
-                for val in self.parameters[key]:
-                    trial_params = current_params.copy()
-                    trial_params[key] = val
-                    params_hash = self._remove_differences_without_effect(
-                        trial_params, trial_params
-                    )
-
-                    if params_hash in results_cache:
-                        error = results_cache[params_hash]
-                    else:
-                        if self.is_regressor:
-                            model = APLRRegressor(**trial_params)
-                        else:
-                            model = APLRClassifier(**trial_params)
-                        model.fit(X, y, **kwargs)
-                        error = model.get_cv_error()
-
-                        cv_results_for_this_model = model.get_params()
-                        cv_results_for_this_model["cv_error"] = error
-                        self.cv_results.append(cv_results_for_this_model)
-                        results_cache[params_hash] = error
-
-                        if self.best_model is None or error < best_validation_result:
-                            best_validation_result = error
-                            self.best_model = model
-
-                    if error < min_error_for_key:
-                        min_error_for_key = error
-                        best_val_for_key = val
-
-                current_params[key] = best_val_for_key
+            for parameter_set in self._get_parameter_sets():
+                self._tune_sequentially(parameter_set, results_cache, X, y, **kwargs)
         else:
             for params in self.parameter_grid:
-                if self.is_regressor:
-                    model = APLRRegressor(**params)
-                else:
-                    model = APLRClassifier(**params)
-                model.fit(X, y, **kwargs)
-                cv_error_for_this_model = model.get_cv_error()
-                cv_results_for_this_model = model.get_params()
-                cv_results_for_this_model["cv_error"] = cv_error_for_this_model
-                self.cv_results.append(cv_results_for_this_model)
-                if (
-                    self.best_model is None
-                    or cv_error_for_this_model < best_validation_result
-                ):
-                    best_validation_result = cv_error_for_this_model
-                    self.best_model = model
+                self._fit_model(params, X, y, **kwargs)
         self.cv_results = sorted(self.cv_results, key=lambda x: x["cv_error"])
+
+    def _tune_sequentially(
+        self,
+        parameter_set: Dict[str, List[Any]],
+        results_cache: Dict[tuple, float],
+        X: Union[pd.DataFrame, FloatMatrix],
+        y: FloatVector,
+        **kwargs,
+    ):
+        current_params = {k: values[0] for k, values in parameter_set.items()}
+        for key, values in parameter_set.items():
+            best_val_for_key = current_params[key]
+            min_error_for_key = np.inf
+
+            for val in values:
+                trial_params = {**current_params, key: val}
+                params_hash = self._remove_differences_without_effect(
+                    trial_params, trial_params
+                )
+                if params_hash not in results_cache:
+                    results_cache[params_hash] = self._fit_model(
+                        trial_params, X, y, **kwargs
+                    )
+                error = results_cache[params_hash]
+                if error < min_error_for_key:
+                    min_error_for_key = error
+                    best_val_for_key = val
+
+            current_params[key] = best_val_for_key
+
+    def _fit_model(
+        self,
+        params: Dict[str, Any],
+        X: Union[pd.DataFrame, FloatMatrix],
+        y: FloatVector,
+        **kwargs,
+    ) -> float:
+        """Trains a model, keeps it if it is the best so far and returns its cross-validation error."""
+        model = (
+            APLRRegressor(**params) if self.is_regressor else APLRClassifier(**params)
+        )
+        model.fit(X, y, **kwargs)
+        error = model.get_cv_error()
+        self.cv_results.append({**model.get_params(), "cv_error": error})
+        if self.best_model is None or error < self._best_validation_result:
+            self._best_validation_result = error
+            self.best_model = model
+        return error
 
     def predict(
         self, X: Union[pd.DataFrame, FloatMatrix], **kwargs

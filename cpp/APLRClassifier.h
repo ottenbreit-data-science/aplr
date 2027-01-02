@@ -20,6 +20,7 @@ private:
     void initialize();
     void find_categories(const std::vector<std::string> &y);
     VectorXd create_response(const std::vector<std::string> &y, const std::string &category);
+    double determine_spline_degrees_of_freedom(const std::vector<std::string> &y, const VectorXd &sample_weight, const MatrixXi &cv_observations);
     void train_logit_models(const MatrixXd &X, const std::vector<std::string> &y, const VectorXd &sample_weight, const std::vector<std::string> &X_names,
                             const MatrixXi &cv_observations, const std::vector<size_t> &prioritized_predictors_indexes,
                             const std::vector<int> &monotonic_constraints, const std::vector<std::vector<size_t>> &interaction_constraints,
@@ -80,8 +81,9 @@ public:
     double time_limit;
     std::string term_type{"aplr"};
     size_t interaction_knots{10};
-    double spline_degrees_of_freedom{3.0};
-    double interaction_degrees_of_freedom{6.0};
+    double spline_degrees_of_freedom{0.0};      // 0 means automatic
+    double interaction_degrees_of_freedom{0.0}; // 0 means that the multiplier is used
+    double interaction_degrees_of_freedom_multiplier{2.0};
 
     APLRClassifier(size_t m = 10000, double v = 0.5, uint_fast32_t random_state = std::numeric_limits<uint_fast32_t>::lowest(), size_t n_jobs = 0,
                    size_t cv_folds = 5, size_t bins = 300, size_t verbosity = 0, size_t max_interaction_level = 1,
@@ -169,7 +171,7 @@ APLRClassifier::APLRClassifier(const APLRClassifier &other)
       unique_term_affiliation_map{other.unique_term_affiliation_map},
       base_predictors_in_each_unique_term_affiliation{other.base_predictors_in_each_unique_term_affiliation},
       ridge_penalty{other.ridge_penalty}, preprocessor{other.preprocessor}, preprocess{other.preprocess},
-      validation_ratio{other.validation_ratio}, progress_callback{other.progress_callback}, time_limit{other.time_limit}, term_type{other.term_type}, interaction_knots{other.interaction_knots}, spline_degrees_of_freedom{other.spline_degrees_of_freedom}, interaction_degrees_of_freedom{other.interaction_degrees_of_freedom}, fit_timer_started{false}
+      validation_ratio{other.validation_ratio}, progress_callback{other.progress_callback}, time_limit{other.time_limit}, term_type{other.term_type}, interaction_knots{other.interaction_knots}, spline_degrees_of_freedom{other.spline_degrees_of_freedom}, interaction_degrees_of_freedom{other.interaction_degrees_of_freedom}, interaction_degrees_of_freedom_multiplier{other.interaction_degrees_of_freedom_multiplier}, fit_timer_started{false}
 {
 }
 
@@ -298,6 +300,7 @@ void APLRClassifier::train_logit_models(const MatrixXd &X, const std::vector<std
                                         const std::vector<double> &predictor_penalties_for_interactions,
                                         const std::vector<double> &predictor_min_observations_in_split, const std::vector<std::vector<size_t>> &interactions_without_main_effects)
 {
+    const double spline_degrees_of_freedom_used{determine_spline_degrees_of_freedom(y, sample_weight, cv_observations)};
     bool two_class_case{categories.size() == 2};
     if (two_class_case)
     {
@@ -316,8 +319,9 @@ void APLRClassifier::train_logit_models(const MatrixXd &X, const std::vector<std
         logit_models[categories[0]].validation_ratio = validation_ratio;
         logit_models[categories[0]].term_type = term_type;
         logit_models[categories[0]].interaction_knots = interaction_knots;
-        logit_models[categories[0]].spline_degrees_of_freedom = spline_degrees_of_freedom;
+        logit_models[categories[0]].spline_degrees_of_freedom = spline_degrees_of_freedom_used;
         logit_models[categories[0]].interaction_degrees_of_freedom = interaction_degrees_of_freedom;
+        logit_models[categories[0]].interaction_degrees_of_freedom_multiplier = interaction_degrees_of_freedom_multiplier;
         logit_models[categories[0]].time_limit = compute_time_limit_for_logit_model(1);
         logit_models[categories[0]].set_progress_callback(progress_callback);
         logit_models[categories[0]].fit_internal(X, create_response(y, categories[0]), sample_weight, X_names, cv_observations, prioritized_predictors_indexes,
@@ -348,8 +352,9 @@ void APLRClassifier::train_logit_models(const MatrixXd &X, const std::vector<std
             logit_models[category].validation_ratio = validation_ratio;
             logit_models[category].term_type = term_type;
             logit_models[category].interaction_knots = interaction_knots;
-            logit_models[category].spline_degrees_of_freedom = spline_degrees_of_freedom;
+            logit_models[category].spline_degrees_of_freedom = spline_degrees_of_freedom_used;
             logit_models[category].interaction_degrees_of_freedom = interaction_degrees_of_freedom;
+            logit_models[category].interaction_degrees_of_freedom_multiplier = interaction_degrees_of_freedom_multiplier;
             logit_models[category].time_limit = compute_time_limit_for_logit_model(categories.size() - logit_models_fitted);
             logit_models[category].set_progress_callback(progress_callback);
             logit_models[category].fit_internal(X, create_response(y, category), sample_weight, X_names, cv_observations, prioritized_predictors_indexes,
@@ -429,6 +434,21 @@ void APLRClassifier::define_cv_observations(const std::vector<std::string> &y, c
     aplr_regressor.validation_ratio = validation_ratio;
     VectorXd y_dummy_vector{VectorXd(y.size())};
     cv_observations = aplr_regressor.preprocess_cv_observations(cv_observations_, y_dummy_vector);
+}
+
+// All logit models get the same, based on the distribution of all categories
+double APLRClassifier::determine_spline_degrees_of_freedom(const std::vector<std::string> &y, const VectorXd &sample_weight, const MatrixXi &cv_observations)
+{
+    if (term_type != "spline")
+        return spline_degrees_of_freedom;
+    VectorXd category_indexes(y.size());
+    for (size_t i = 0; i < y.size(); ++i)
+        category_indexes[i] = static_cast<double>(std::lower_bound(categories.begin(), categories.end(), y[i]) - categories.begin());
+    APLRRegressor aplr_regressor;
+    aplr_regressor.term_type = term_type;
+    aplr_regressor.spline_degrees_of_freedom = spline_degrees_of_freedom;
+    aplr_regressor.determine_degrees_of_freedom(category_indexes, sample_weight, cv_observations);
+    return aplr_regressor.spline_degrees_of_freedom_used;
 }
 
 void APLRClassifier::invert_second_model_in_two_class_case(APLRRegressor &second_model)

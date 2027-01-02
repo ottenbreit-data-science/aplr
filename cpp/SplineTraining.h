@@ -16,34 +16,74 @@ const size_t INTERACTION_SCREENINGS_BETWEEN_FULL_SCREENINGS{10}; // The others o
 const size_t INTERACTION_SCREENING_MAX_PAIRS_BETWEEN_FULL_SCREENINGS{200};
 const double INTERACTION_SCREENING_MAX_OPERATIONS{2e9};
 const double SPLINE_MIN_RELATIVE_WEIGHT{1e-9};
+const Index ROWS_PER_TASK_WHEN_UPDATING_LINEAR_PREDICTOR{5000};
+const Index MAX_VALUES_WHEN_STORING_POSITIONS{1000000}; // Number of observations multiplied by the number of predictors
 
-// Bins and positions relative to the knots for the observations in a fold
+// The nearest bin for each value
+template <typename Bin>
+std::vector<Bin> find_bins(const VectorXd &bins, const VectorXd &x)
+{
+    std::vector<Bin> output(x.size());
+    for (Index row = 0; row < x.size(); ++row)
+    {
+        const double value{x[row]};
+        const Index above{static_cast<Index>(std::upper_bound(bins.data(), bins.data() + bins.size(), value) - bins.data())};
+        const bool lower_bin_is_nearest{above == bins.size() || (above > 0 && value - bins[above - 1] <= bins[above] - value)};
+        output[row] = static_cast<Bin>(lower_bin_is_nearest ? above - 1 : above);
+    }
+    return output;
+}
+
+struct SplinePosition
+{
+    std::uint16_t interval;
+    float share; // Distance from the knot to the left divided by the distance between the knots
+};
+
+// What is stored about a predictor for each observation in a fold. This is most of the memory that is used, so positions relative to the
+// knots are only stored when there are few observations. Otherwise, they are calculated for the spline that is updated in a boosting step.
 struct SplineRows
 {
-    std::vector<std::uint16_t> bin;
-    std::vector<std::uint16_t> interval;
-    std::vector<float> share; // Distance from the knot to the left divided by the distance between the knots
+    std::vector<std::uint16_t> main_bin;
+    std::vector<std::uint8_t> margin_bin; // For interactions
+    // Empty until they are needed
+    std::vector<SplinePosition> main_position, margin_position;
+    VectorXd transformed; // Values of a transformed predictor, which are slow to calculate
+};
 
-    SplineRows() {}
+// Finds positions relative to the knots. Uses the bins to avoid searching among all of the knots.
+class SplinePositionFinder
+{
+private:
+    const double *knots{nullptr};
+    Index last_interval{0};
+    std::vector<std::uint16_t> lowest_interval; // For values in each bin
+    Index steps{0};                             // How many intervals above the lowest one a value can be
 
-    SplineRows(const VectorXd &bins, const VectorXd &knots, const Ref<const VectorXd> &x)
+public:
+    SplinePositionFinder() {}
+
+    // The knots must exist for as long as this object is used
+    SplinePositionFinder(const VectorXd &bins, const VectorXd &knots) : knots{knots.data()}, last_interval{knots.size() - 2}, lowest_interval(bins.size())
     {
-        const Index rows{x.size()};
-        const Index last_knot{knots.size() - 1};
-        bin.resize(rows);
-        interval.resize(rows);
-        share.resize(rows);
-        for (Index row = 0; row < rows; ++row)
+        auto find_interval = [&](double value)
+        { return std::min(std::max<Index>(std::upper_bound(knots.data(), knots.data() + knots.size(), value) - knots.data() - 1, 0), last_interval); };
+        for (Index bin = 0; bin < bins.size(); ++bin)
         {
-            const double value{x[row]};
-            const Index above{static_cast<Index>(std::upper_bound(bins.data(), bins.data() + bins.size(), value) - bins.data())};
-            const bool lower_bin_is_nearest{above == bins.size() || (above > 0 && value - bins[above - 1] <= bins[above] - value)};
-            bin[row] = static_cast<std::uint16_t>(lower_bin_is_nearest ? above - 1 : above);
-            const Index knot_above{static_cast<Index>(std::upper_bound(knots.data(), knots.data() + knots.size(), value) - knots.data())};
-            const Index i{std::min(std::max<Index>(knot_above - 1, 0), last_knot - 1)};
-            interval[row] = static_cast<std::uint16_t>(i);
-            share[row] = static_cast<float>((value - knots[i]) / (knots[i + 1] - knots[i]));
+            // Values in a bin are between the nearest bins
+            const Index lowest{bin > 0 ? find_interval(bins[bin - 1]) : 0};
+            const Index highest{bin + 1 < bins.size() ? find_interval(bins[bin + 1]) : last_interval};
+            lowest_interval[bin] = static_cast<std::uint16_t>(lowest);
+            steps = std::max(steps, highest - lowest);
         }
+    }
+
+    SplinePosition find(size_t bin, double value) const
+    {
+        Index i{lowest_interval[bin]};
+        for (Index step = 0; step < steps; ++step)
+            i += static_cast<Index>((i < last_interval) & (value >= knots[i + 1]));
+        return {static_cast<std::uint16_t>(i), static_cast<float>((value - knots[i]) / (knots[i + 1] - knots[i]))};
     }
 };
 
@@ -118,7 +158,8 @@ struct SplineBoostingState
     bool interactions_are_allowed{false};
     bool weights_are_constant{false};
     double weight_without_effect{0.0}; // Relative weight of one observation. Shrinks effects that very few observations determine.
-    std::vector<SplineRows> main_rows, main_rows_validation, margin_rows, margin_rows_validation;
+    std::vector<SplineRows> rows, rows_validation; // For each predictor
+    std::vector<SplinePositionFinder> main_positions, margin_positions;
     std::vector<std::vector<unsigned char>> screening_bins;
     std::vector<char> is_usable;                                       // For each predictor
     std::map<std::pair<size_t, size_t>, bool> pairs_of_two_values;     // Whether there are enough observations. Only for pairs that were considered.
@@ -171,14 +212,28 @@ void APLRRegressor::run_in_parallel(size_t number_of_tasks, bool can_use_threads
         return;
     }
     std::atomic<size_t> next_task{0};
+    auto work = [&]()
+    {
+        for (size_t i = next_task++; i < number_of_tasks; i = next_task++)
+            function(i);
+    };
+    // This thread also works, because it takes time before the others start
     std::vector<std::future<void>> workers;
-    for (size_t worker = 0; worker < std::min(cores_to_use, number_of_tasks); ++worker)
-        workers.push_back(thread_pool->enqueue([&]()
-                                               {
-            for (size_t i = next_task++; i < number_of_tasks; i = next_task++)
-                function(i); }));
+    for (size_t worker = 1; worker < std::min(cores_to_use, number_of_tasks); ++worker)
+        workers.push_back(thread_pool->enqueue(work));
+    std::exception_ptr exception;
+    try
+    {
+        work();
+    }
+    catch (...)
+    {
+        exception = std::current_exception();
+    }
     for (auto &worker : workers)
         worker.wait(); // All must finish before an exception from any of them can be thrown
+    if (exception)
+        std::rethrow_exception(exception);
     for (auto &worker : workers)
         worker.get();
 }
@@ -337,7 +392,7 @@ bool APLRRegressor::combinations_have_enough_observations(size_t i, size_t j)
     double observations[4] = {};
     for (size_t row = 0; row < rows; ++row)
         if (sample_weight_train[row] > 0.0)
-            ++observations[state.main_rows[i].bin[row] * 2 + state.main_rows[j].bin[row]];
+            ++observations[state.rows[i].main_bin[row] * 2 + state.rows[j].main_bin[row]];
     if (i == j)
         return std::min(observations[0], observations[3]) >= min_observations;
     return *std::min_element(observations, observations + 4) >= min_observations;
@@ -392,16 +447,45 @@ void APLRRegressor::add_spline_candidate(SplineCandidate &&candidate)
     state.candidates.push_back(std::make_unique<SplineCandidate>(std::move(candidate)));
 }
 
-void APLRRegressor::begin_spline_boosting()
+VectorXd APLRRegressor::get_transformed_predictor(size_t predictor_index, const MatrixXd &X, const std::vector<size_t> &row_indexes)
+{
+    const SplineScale &scale{spline_predictors[predictor_index].scale};
+    const double *x{X.col(predictor_index).data()};
+    VectorXd output(row_indexes.size());
+    for (size_t row = 0; row < row_indexes.size(); ++row)
+        output[row] = scale.transform(x[row_indexes[row]]);
+    return output;
+}
+
+// Linear effects are included in splines, so they are only needed separately if non-linear effects are penalized or initially not allowed
+bool APLRRegressor::linear_effect_is_needed(size_t predictor_index)
+{
+    return spline_predictors[predictor_index].knots.size() > 2 && (num_first_steps_with_linear_effects_only > 0 || predictor_penalties_for_non_linearity[predictor_index] > 0.0);
+}
+
+// Copies of the predictors use much memory, so splines normally only use the original data
+bool APLRRegressor::copies_of_predictors_are_needed()
+{
+    if (term_type != "spline" || loss_function == "group_mse_cycle")
+        return true;
+    for (size_t i = 0; i < spline_predictors.size(); ++i)
+        if (linear_effect_is_needed(i))
+            return true;
+    return false;
+}
+
+void APLRRegressor::begin_spline_boosting(const MatrixXd &X)
 {
     spline_boosting = std::make_shared<SplineBoostingState>();
     SplineBoostingState &state{*spline_boosting};
     const size_t predictors{spline_predictors.size()};
-    state.interactions_are_allowed = max_interaction_level > 0 && max_interactions > 0;
+    state.interactions_are_allowed = max_interaction_level > 0 && max_interactions > 0 && std::isless(penalty_for_interactions, 1.0);
     state.weights_are_constant = skip_hessian && loss_function != "binomial";
     state.weight_without_effect = 1.0 / static_cast<double>(y_train.size());
-    for (auto *rows : {&state.main_rows, &state.main_rows_validation, &state.margin_rows, &state.margin_rows_validation})
-        rows->resize(predictors);
+    state.rows.resize(predictors);
+    state.rows_validation.resize(predictors);
+    state.main_positions.resize(predictors);
+    state.margin_positions.resize(predictors);
     state.screening_bins.resize(predictors);
     state.is_usable.resize(predictors);
     run_in_parallel(predictors, true, [&](size_t i)
@@ -409,16 +493,20 @@ void APLRRegressor::begin_spline_boosting()
         const SplinePredictor &predictor{spline_predictors[i]};
         if (!predictor.can_be_used())
             return;
-        const VectorXd x{predictor.scale.transform(X_train.col(i))};
-        const VectorXd x_validation{predictor.scale.transform(X_validation.col(i))};
-        state.main_rows[i] = SplineRows(predictor.knots, predictor.main_effect_knots(), x);
-        state.main_rows_validation[i] = SplineRows(predictor.knots, predictor.main_effect_knots(), x_validation);
-        if (!state.interactions_are_allowed)
-            return;
-        state.margin_rows[i] = SplineRows(predictor.margin.bins, predictor.margin.knots, x);
-        state.margin_rows_validation[i] = SplineRows(predictor.margin.bins, predictor.margin.knots, x_validation);
-        const SplineRows rows_for_screening(predictor.screening_bins, predictor.knots, x);
-        state.screening_bins[i].assign(rows_for_screening.bin.begin(), rows_for_screening.bin.end()); });
+        state.main_positions[i] = SplinePositionFinder(predictor.knots, predictor.main_effect_knots());
+        if (state.interactions_are_allowed)
+            state.margin_positions[i] = SplinePositionFinder(predictor.margin.bins, predictor.margin.knots);
+        for (const bool is_validation : {false, true})
+        {
+            SplineRows &rows{(is_validation ? state.rows_validation : state.rows)[i]};
+            const VectorXd x{get_transformed_predictor(i, X, is_validation ? validation_indexes : train_indexes)};
+            rows.main_bin = find_bins<std::uint16_t>(predictor.knots, x);
+            if (!state.interactions_are_allowed)
+                continue;
+            rows.margin_bin = find_bins<std::uint8_t>(predictor.margin.bins, x);
+            if (!is_validation)
+                state.screening_bins[i] = find_bins<unsigned char>(predictor.screening_bins, x);
+        } });
 
     run_in_parallel(predictors, true, [&](size_t i)
                     { state.is_usable[i] = spline_predictors[i].can_be_used() && (spline_predictors[i].knots.size() > 2 || combinations_have_enough_observations(i, i)); });
@@ -446,9 +534,7 @@ void APLRRegressor::begin_spline_boosting()
         SplineCandidate candidate;
         candidate.predictor = candidate.other_predictor = i;
         add_spline_candidate(std::move(candidate));
-        // Linear effects are included in splines, so they are only needed separately if non-linear effects are penalized or initially not allowed
-        const bool needs_linear_effect{spline_predictors[i].knots.size() > 2 && (num_first_steps_with_linear_effects_only > 0 || predictor_penalties_for_non_linearity[i] > 0.0)};
-        if (!needs_linear_effect)
+        if (!linear_effect_is_needed(i))
             continue;
         SplineCandidate linear_effect;
         linear_effect.predictor = linear_effect.other_predictor = i;
@@ -485,7 +571,7 @@ void APLRRegressor::fit_spline_main_effect(SplineCandidate &candidate)
     SplineBoostingState &state{*spline_boosting};
     const size_t rows{static_cast<size_t>(y_train.size())};
     const VectorXd &knots{spline_predictors[candidate.predictor].knots};
-    const std::vector<std::uint16_t> &bin{state.main_rows[candidate.predictor].bin};
+    const std::vector<std::uint16_t> &bin{state.rows[candidate.predictor].main_bin};
     const Index size{knots.size()};
     const bool is_first_fit{candidate.used_weights.size() == 0};
     const bool update_weights{is_first_fit || !state.weights_are_constant};
@@ -528,7 +614,7 @@ void APLRRegressor::fit_spline_main_effect(SplineCandidate &candidate)
         {
             candidate.main_effect_solver = std::make_unique<SmoothingSplineSolver>(candidate.used_knot_values);
             SmoothingSplineSolver &solver{*candidate.main_effect_solver};
-            candidate.penalty = find_spline_penalty(spline_degrees_of_freedom + 1.0, [&](double penalty)
+            candidate.penalty = find_spline_penalty(spline_degrees_of_freedom_used + 1.0, [&](double penalty)
                                                     {
                 solver.factorize(w, penalty);
                 return solver.calculate_degrees_of_freedom(penalty); });
@@ -601,11 +687,13 @@ void APLRRegressor::fit_tensor_spline(SplineCandidate &candidate)
     const auto margins = get_tensor_margins(candidate);
     const TensorMargin &first{margins.first};
     const TensorMargin &second{margins.second};
-    const std::vector<std::uint16_t> &bin{(is_interaction ? state.margin_rows : state.main_rows)[candidate.predictor].bin};
-    const std::uint16_t *other_bin{is_interaction ? state.margin_rows[candidate.other_predictor].bin.data() : nullptr};
+    const SplineRows &rows_of_first{state.rows[candidate.predictor]};
+    const std::uint16_t *main_bin{rows_of_first.main_bin.data()};
+    const std::uint8_t *bin{rows_of_first.margin_bin.data()};
+    const std::uint8_t *other_bin{state.rows[candidate.other_predictor].margin_bin.data()};
     const Index size{first.bins.size()};
     auto find_cell = [&](size_t row)
-    { return other_bin ? static_cast<Index>(other_bin[row]) * size + bin[row] : static_cast<Index>(bin[row]); };
+    { return is_interaction ? static_cast<Index>(other_bin[row]) * size + bin[row] : static_cast<Index>(main_bin[row]); };
     const bool is_first_fit{candidate.tensor_solver.weights.size() == 0};
     const bool update_weights{is_first_fit || !state.weights_are_constant};
     MatrixXd &response{candidate.response};
@@ -627,7 +715,7 @@ void APLRRegressor::fit_tensor_spline(SplineCandidate &candidate)
         {
             // Smoothing is enough for main effects when there are more than two knots
             const double weight_without_effect{is_interaction || first.knots.size() == 2 ? state.weight_without_effect : 0.0};
-            candidate.tensor_solver = TensorSplineSolver(first, second, bin_weights, is_interaction ? interaction_degrees_of_freedom : spline_degrees_of_freedom, weight_without_effect);
+            candidate.tensor_solver = TensorSplineSolver(first, second, bin_weights, is_interaction ? interaction_degrees_of_freedom_used : spline_degrees_of_freedom_used, weight_without_effect);
         }
     }
     else
@@ -703,11 +791,11 @@ void APLRRegressor::fit_active_splines(size_t number_of_best_splines_needed)
                      { return state.candidates[a]->score > state.candidates[b]->score; });
 }
 
-void APLRRegressor::add_spline_to_linear_predictor(const SplineCandidate &candidate, bool is_validation, VectorXd &linear_predictor)
+void APLRRegressor::add_spline_to_linear_predictor(const SplineCandidate &candidate, const MatrixXd &X, bool is_validation, VectorXd &linear_predictor)
 {
     SplineBoostingState &state{*spline_boosting};
-    const std::vector<SplineRows> &main{is_validation ? state.main_rows_validation : state.main_rows};
-    const std::vector<SplineRows> &margins{is_validation ? state.margin_rows_validation : state.margin_rows};
+    std::vector<SplineRows> &rows{is_validation ? state.rows_validation : state.rows};
+    const std::vector<size_t> &row_indexes{is_validation ? validation_indexes : train_indexes};
     const Index size{linear_predictor.size()};
     const double step{candidate.step};
     if (candidate.is_linear)
@@ -715,42 +803,75 @@ void APLRRegressor::add_spline_to_linear_predictor(const SplineCandidate &candid
         linear_predictor.array() += step * (candidate.values(0, 0) * (is_validation ? X_validation : X_train).col(candidate.predictor).array() + candidate.values(1, 0));
         return;
     }
+    const bool store_positions{X.size() <= MAX_VALUES_WHEN_STORING_POSITIONS};
+    // Returns a function that gives the position for a row
+    auto get_positions = [&](size_t predictor, const auto &bins, const SplinePositionFinder &finder, std::vector<SplinePosition> &stored)
+    {
+        VectorXd &transformed{rows[predictor].transformed};
+        const bool is_transformed{spline_predictors[predictor].scale.scale > 0.0};
+        if (is_transformed && transformed.size() == 0)
+            transformed = get_transformed_predictor(predictor, X, row_indexes);
+        const double *x{is_transformed ? transformed.data() : X.col(predictor).data()};
+        const size_t *indexes{is_transformed ? nullptr : row_indexes.data()};
+        auto calculate = [x, indexes, bin = bins.data(), &finder](Index row)
+        { return finder.find(bin[row], x[indexes ? indexes[row] : static_cast<size_t>(row)]); };
+        if (store_positions && stored.empty())
+        {
+            stored.resize(size);
+            for (Index row = 0; row < size; ++row)
+                stored[row] = calculate(row);
+        }
+        return [calculate, position = store_positions ? stored.data() : nullptr](Index row)
+        { return position ? position[row] : calculate(row); };
+    };
+    auto run_for_all_rows = [&](const auto &update_row)
+    {
+        const Index rows_per_task{ROWS_PER_TASK_WHEN_UPDATING_LINEAR_PREDICTOR};
+        run_in_parallel(static_cast<size_t>((size + rows_per_task - 1) / rows_per_task), true, [&](size_t task)
+                        {
+            const Index first_row{static_cast<Index>(task) * rows_per_task};
+            for (Index row = first_row; row < std::min(first_row + rows_per_task, size); ++row)
+                update_row(row); });
+    };
     if (!candidate.is_interaction)
     {
         const VectorXd &knots{spline_predictors[candidate.predictor].main_effect_knots()};
-        const SplineRows &position{main[candidate.predictor]};
+        SplineRows &predictor_rows{rows[candidate.predictor]};
+        const auto get_position = get_positions(candidate.predictor, predictor_rows.main_bin, state.main_positions[candidate.predictor], predictor_rows.main_position);
         const double *f{candidate.values.data()};
         const MatrixXd second_derivatives{candidate.monotonic_constraint != 0 ? MatrixXd(spline_predictors[candidate.predictor].monotonic_margin.second_derivative_operator * candidate.values) : candidate.second_derivatives};
         const double *s{second_derivatives.data()};
-        for (Index row = 0; row < size; ++row)
-        {
-            const int i{position.interval[row]};
-            const SplineWeights w(position.share[row], knots[i + 1] - knots[i]);
-            linear_predictor[row] += step * (w.value_left * f[i] + w.value_right * f[i + 1] + w.curvature_left * s[i] + w.curvature_right * s[i + 1]);
-        }
+        run_for_all_rows([&](Index row)
+                         {
+            const SplinePosition position{get_position(row)};
+            const Index i{position.interval};
+            const SplineWeights w(position.share, knots[i + 1] - knots[i]);
+            linear_predictor[row] += step * (w.value_left * f[i] + w.value_right * f[i + 1] + w.curvature_left * s[i] + w.curvature_right * s[i + 1]); });
         return;
     }
     const TensorMargin &first{spline_predictors[candidate.predictor].margin};
     const TensorMargin &second{spline_predictors[candidate.other_predictor].margin};
-    const SplineRows &position{margins[candidate.predictor]};
-    const SplineRows &other_position{margins[candidate.other_predictor]};
+    auto get_margin_positions = [&](size_t predictor)
+    { return get_positions(predictor, rows[predictor].margin_bin, state.margin_positions[predictor], rows[predictor].margin_position); };
+    const auto get_position = get_margin_positions(candidate.predictor);
+    const auto get_other_position = get_margin_positions(candidate.other_predictor);
     // For each interval of the second predictor, only products with the values and second derivatives at its two knots are needed
     const MatrixXd &f{candidate.values};
     const MatrixXd f1{first.second_derivative_operator * f};
     const MatrixXd f2{f * second.second_derivative_operator.transpose()};
     const MatrixXd f12{first.second_derivative_operator * f2};
-    for (Index row = 0; row < size; ++row)
-    {
-        const int i{position.interval[row]}, j{other_position.interval[row]};
-        const SplineWeights a(position.share[row], first.knots[i + 1] - first.knots[i]);
-        const SplineWeights b(other_position.share[row], second.knots[j + 1] - second.knots[j]);
-        auto along_first = [&](const MatrixXd &value, const MatrixXd &curvature, int column)
+    run_for_all_rows([&](Index row)
+                     {
+        const SplinePosition position{get_position(row)}, other_position{get_other_position(row)};
+        const Index i{position.interval}, j{other_position.interval};
+        const SplineWeights a(position.share, first.knots[i + 1] - first.knots[i]);
+        const SplineWeights b(other_position.share, second.knots[j + 1] - second.knots[j]);
+        auto along_first = [&](const MatrixXd &value, const MatrixXd &curvature, Index column)
         {
             return a.value_left * value(i, column) + a.value_right * value(i + 1, column) + a.curvature_left * curvature(i, column) + a.curvature_right * curvature(i + 1, column);
         };
         linear_predictor[row] += step * (b.value_left * along_first(f, f1, j) + b.value_right * along_first(f, f1, j + 1) +
-                                         b.curvature_left * along_first(f2, f12, j) + b.curvature_right * along_first(f2, f12, j + 1));
-    }
+                                         b.curvature_left * along_first(f2, f12, j) + b.curvature_right * along_first(f2, f12, j + 1)); });
 }
 
 // Fits the eligible splines to the working residuals. Returns the best one, or null if none of them improves the model.
@@ -901,7 +1022,7 @@ void APLRRegressor::return_to_the_best_boosting_step_for_splines()
 }
 
 // Creates terms with the splines from the boosting step with the lowest validation error
-void APLRRegressor::create_spline_terms()
+void APLRRegressor::create_spline_terms(const MatrixXd &X)
 {
     SplineBoostingState &state{*spline_boosting};
     const double training_weight_sum{sample_weight_train.sum()};
@@ -952,7 +1073,10 @@ void APLRRegressor::create_spline_terms()
                 spline->d2 = calculate_second_derivatives(spline->knots, values.col(0));
             }
             term.spline = spline;
-            const double mean{term.calculate(X_train, true).dot(sample_weight_train) / training_weight_sum};
+            const VectorXd contributions{term.calculate(X, true)};
+            const VectorXd contributions_in_training{VectorXd::NullaryExpr(y_train.size(), [&](Index row)
+                                                                           { return contributions[train_indexes[row]]; })};
+            const double mean{contributions_in_training.dot(sample_weight_train) / training_weight_sum};
             spline->add_constant(-mean);
             intercept_update += mean;
         }
@@ -965,12 +1089,12 @@ void APLRRegressor::create_spline_terms()
     spline_boosting.reset();
 }
 
-void APLRRegressor::execute_spline_boosting_steps(Eigen::Index fold_index)
+void APLRRegressor::execute_spline_boosting_steps(Eigen::Index fold_index, const MatrixXd &X)
 {
     stopped_early = false;
     abort_boosting = false;
     update_gradient_and_hessian_for_splines();
-    begin_spline_boosting();
+    begin_spline_boosting(X);
     spline_boosting->save_best_linear_predictor = num_first_steps_with_linear_effects_only > 0 || boosting_steps_before_interactions_are_allowed > 0;
     size_t steps_used{0};
     for (size_t boosting_step = 0; boosting_step < m; ++boosting_step)
@@ -987,8 +1111,8 @@ void APLRRegressor::execute_spline_boosting_steps(Eigen::Index fold_index)
         intercept_steps[boosting_step] = intercept;
         if (selected)
         {
-            add_spline_to_linear_predictor(*selected, false, linear_predictor_current);
-            add_spline_to_linear_predictor(*selected, true, linear_predictor_current_validation);
+            add_spline_to_linear_predictor(*selected, X, false, linear_predictor_current);
+            add_spline_to_linear_predictor(*selected, X, true, linear_predictor_current_validation);
             add_spline_to_model(*selected);
         }
         update_predictions();
@@ -1020,7 +1144,7 @@ void APLRRegressor::execute_spline_boosting_steps(Eigen::Index fold_index)
     non_linear_effects_allowed_in_this_boosting_step = false;
     validation_error_steps.conservativeResize(steps_used, 1);
     intercept_steps.conservativeResize(steps_used);
-    create_spline_terms();
+    create_spline_terms(X);
 }
 
 void APLRRegressor::throw_error_if_parameters_are_not_supported_for_term_type(const std::vector<size_t> &prioritized_predictors_indexes)
@@ -1030,11 +1154,38 @@ void APLRRegressor::throw_error_if_parameters_are_not_supported_for_term_type(co
     if (term_type != "spline")
         throw std::runtime_error("term_type must be \"aplr\" or \"spline\".");
     if (!prioritized_predictors_indexes.empty())
-        throw std::runtime_error("prioritized_predictors_indexes is not supported when term_type is \"spline\".");
+        throw std::runtime_error("prioritized_predictors_indexes is not supported when term_type is \"spline\". Use term_type \"aplr\" instead.");
     if (interaction_knots < 2)
         throw std::runtime_error("interaction_knots must be at least 2.");
-    if (!(spline_degrees_of_freedom >= 1.0) || !(interaction_degrees_of_freedom >= 1.0))
-        throw std::runtime_error("spline_degrees_of_freedom and interaction_degrees_of_freedom must be at least 1.");
+    for (double degrees_of_freedom : {spline_degrees_of_freedom, interaction_degrees_of_freedom})
+    {
+        const bool is_automatic{degrees_of_freedom == 0.0};
+        if (!is_automatic && !(degrees_of_freedom >= 1.0))
+            throw std::runtime_error("spline_degrees_of_freedom and interaction_degrees_of_freedom must be at least 1, or 0 to choose them automatically.");
+    }
+    if (!std::isfinite(interaction_degrees_of_freedom_multiplier) || interaction_degrees_of_freedom_multiplier <= 0.0)
+        throw std::runtime_error("interaction_degrees_of_freedom_multiplier must be finite and greater than 0.");
+}
+
+// More degrees of freedom are only useful when there is enough information in the response. The thresholds were chosen with benchmarks.
+double calculate_automatic_spline_degrees_of_freedom(double effective_observations)
+{
+    effective_observations += 0.000001; // So that rounding errors from weights do not matter
+    if (effective_observations < 300.0)
+        return 3.0;
+    if (effective_observations < 1500.0)
+        return 4.0;
+    return 6.0;
+}
+
+void APLRRegressor::determine_degrees_of_freedom(const VectorXd &y, const VectorXd &sample_weight, const MatrixXi &cv_observations)
+{
+    spline_degrees_of_freedom_used = NAN_DOUBLE;
+    interaction_degrees_of_freedom_used = NAN_DOUBLE;
+    if (term_type != "spline")
+        return;
+    spline_degrees_of_freedom_used = spline_degrees_of_freedom == 0.0 ? calculate_automatic_spline_degrees_of_freedom(calculate_effective_observations(y, sample_weight, cv_observations)) : spline_degrees_of_freedom;
+    interaction_degrees_of_freedom_used = interaction_degrees_of_freedom == 0.0 ? std::max(spline_degrees_of_freedom_used * interaction_degrees_of_freedom_multiplier, 1.0) : interaction_degrees_of_freedom;
 }
 
 // Splines for the same predictors have the same knots in all cross-validation folds. Their weighted average is therefore also such a spline,

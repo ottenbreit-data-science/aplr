@@ -31,8 +31,8 @@ class TestOptionalSklearnDependency(unittest.TestCase):
 
             from aplr import APLRClassifier, APLRRegressor
 
-            regressor = APLRRegressor()
-            classifier = APLRClassifier()
+            regressor = APLRRegressor(term_type="aplr")
+            classifier = APLRClassifier(term_type="aplr")
             assert regressor.__sklearn_tags__() is None
             assert classifier.__sklearn_tags__() is None
 
@@ -105,6 +105,7 @@ class TestAdditiveDecomposition(unittest.TestCase):
         for parameters, y, inverse_link in cases:
             with self.subTest(parameters=parameters):
                 model = APLRRegressor(
+                    term_type="aplr",
                     m=100, cv_folds=2, n_jobs=1, preprocess=False, **parameters
                 )
                 model.fit(self.X, y)
@@ -112,7 +113,7 @@ class TestAdditiveDecomposition(unittest.TestCase):
                 self.check_decomposition(model, inverse_link, predictions)
 
     def test_classifier(self):
-        model = APLRClassifier(m=100, cv_folds=2, n_jobs=1, preprocess=False)
+        model = APLRClassifier(term_type="aplr", m=100, cv_folds=2, n_jobs=1, preprocess=False)
         y = np.where(self.signal + self.noise > 0.3, "1", "0")
         model.fit(self.X, y.tolist())
         self.check_decomposition(
@@ -133,13 +134,13 @@ class TestSmoke(unittest.TestCase):
         )
 
         y_reg = 1.0 + 2.0 * X["x1"] - 0.5 * X["x2"]
-        regressor = APLRRegressor(m=10, random_state=0)
+        regressor = APLRRegressor(term_type="aplr", m=10, random_state=0)
         regressor.fit(X, y_reg)
         reg_predictions = regressor.predict(X.iloc[:5])
         self.assertEqual(reg_predictions.shape, (5,))
 
         y_clf = np.where(X["x1"] > 0.5, "A", "B")
-        classifier = APLRClassifier(m=10, random_state=0)
+        classifier = APLRClassifier(term_type="aplr", m=10, random_state=0)
         classifier.fit(X, y_clf)
         clf_predictions = classifier.predict(X.iloc[:5])
         self.assertEqual(len(clf_predictions), 5)
@@ -159,13 +160,13 @@ class TestVerbosityAndObjectCopy(unittest.TestCase):
             [[1] if i < 60 else [-1] for i in range(len(X))], dtype=int
         )
 
-        quiet_model = APLRRegressor(m=10, verbosity=0)
+        quiet_model = APLRRegressor(term_type="aplr", m=10, verbosity=0)
         quiet_output = io.StringIO()
         with redirect_stdout(quiet_output):
             quiet_model.fit(X, y, cv_observations=cv_observations)
         self.assertEqual(quiet_output.getvalue(), "")
 
-        verbose_model = APLRRegressor(m=10, verbosity=1)
+        verbose_model = APLRRegressor(term_type="aplr", m=10, verbosity=1)
         verbose_output = io.StringIO()
         with redirect_stdout(verbose_output):
             verbose_model.fit(X, y, cv_observations=cv_observations)
@@ -189,13 +190,13 @@ class TestVerbosityAndObjectCopy(unittest.TestCase):
             [[1] if i < 60 else [-1] for i in range(len(X))], dtype=int
         )
 
-        quiet_model = APLRClassifier(m=10, verbosity=0)
+        quiet_model = APLRClassifier(term_type="aplr", m=10, verbosity=0)
         quiet_output = io.StringIO()
         with redirect_stdout(quiet_output):
             quiet_model.fit(X, y, cv_observations=cv_observations)
         self.assertEqual(quiet_output.getvalue(), "")
 
-        verbose_model = APLRClassifier(m=10, verbosity=1)
+        verbose_model = APLRClassifier(term_type="aplr", m=10, verbosity=1)
         verbose_output = io.StringIO()
         with redirect_stdout(verbose_output):
             verbose_model.fit(X, y, cv_observations=cv_observations)
@@ -208,8 +209,8 @@ class TestVerbosityAndObjectCopy(unittest.TestCase):
         self.assertEqual(len(copied.predict(X.iloc[:5])), 5)
 
     def test_unfitted_model_copy_keeps_empty_callback_state(self):
-        regressor = APLRRegressor(m=10, verbosity=1)
-        classifier = APLRClassifier(m=10, verbosity=1)
+        regressor = APLRRegressor(term_type="aplr", m=10, verbosity=1)
+        classifier = APLRClassifier(term_type="aplr", m=10, verbosity=1)
 
         regressor_copy = copy.deepcopy(regressor)
         classifier_copy = copy.copy(classifier)
@@ -241,7 +242,7 @@ class TestAPLRPreprocessing(unittest.TestCase):
         cv_observations = np.array([[1], [1], [1], [1], [1], [1], [1], [1], [-1], [-1]])
 
         X_original = X.copy()
-        model = APLRClassifier(preprocess=True)
+        model = APLRClassifier(term_type="aplr", preprocess=True)
         model.fit(X, y, cv_observations=cv_observations)
 
         # Verify that the original input DataFrame is not modified during fit
@@ -302,7 +303,7 @@ class TestAPLRPreprocessing(unittest.TestCase):
         cv_observations = np.array([[1], [1], [1], [1], [1], [1], [-1], [-1]])
 
         X_original = X.copy()
-        model = APLRClassifier(preprocess=True)
+        model = APLRClassifier(term_type="aplr", preprocess=True)
         model.fit(X, y, cv_observations=cv_observations)
 
         # Verify that the original input DataFrame is not modified during fit
@@ -352,7 +353,7 @@ class TestAPLRPreprocessing(unittest.TestCase):
         X = pd.DataFrame({"feat1": [1, 2, np.nan, 4, 1, 2, np.nan, 4]})
         y = np.array([1, 2, 3, 4, 1, 2, 3, 4])
         cv_observations = np.array([[1], [1], [1], [1], [1], [1], [-1], [-1]])
-        model = APLRRegressor(preprocess=True)
+        model = APLRRegressor(term_type="aplr", preprocess=True)
         model.fit(X, y, cv_observations=cv_observations)
 
         X_test = pd.DataFrame({"feat1": [np.nan]})
@@ -364,7 +365,7 @@ class TestAPLRPreprocessing(unittest.TestCase):
         X = pd.DataFrame({"feat1": [1, 2, np.nan, 4, 1, 2, np.nan, 4]})
         y = np.array([0, 1, 0, 1, 0, 1, 0, 1])
         cv_observations = np.array([[1], [1], [1], [1], [1], [1], [-1], [-1]])
-        model = APLRClassifier(preprocess=True)
+        model = APLRClassifier(term_type="aplr", preprocess=True)
         model.fit(X, y, cv_observations=cv_observations)
 
         X_test = pd.DataFrame({"feat1": [np.nan]})
@@ -377,45 +378,45 @@ class TestAPLRPreprocessing(unittest.TestCase):
 
         # 1. List of strings
         y_list_str = ["A" if i % 2 == 0 else "B" for i in range(100)]
-        model = APLRClassifier(random_state=0, m=10)
+        model = APLRClassifier(term_type="aplr", random_state=0, m=10)
         model.fit(X, y_list_str)
         self.assertTrue(all(isinstance(c, str) for c in model.get_categories()))
 
         # 2. List of integers
         y_list_int = [i % 2 for i in range(100)]
-        model = APLRClassifier(random_state=0, m=10)
+        model = APLRClassifier(term_type="aplr", random_state=0, m=10)
         model.fit(X, y_list_int)
         self.assertTrue(all(isinstance(c, str) for c in model.get_categories()))
         self.assertIn("0", model.get_categories())
 
         # 3. List of mixed types
         y_list_mixed = ["A" if i % 2 == 0 else 1 for i in range(100)]
-        model = APLRClassifier(random_state=0, m=10)
+        model = APLRClassifier(term_type="aplr", random_state=0, m=10)
         model.fit(X, y_list_mixed)
         self.assertTrue(all(isinstance(c, str) for c in model.get_categories()))
         self.assertIn("1", model.get_categories())
 
         # 4. Numpy array of integers
         y_np_int = np.array([i % 2 for i in range(100)])
-        model = APLRClassifier(random_state=0, m=10)
+        model = APLRClassifier(term_type="aplr", random_state=0, m=10)
         model.fit(X, y_np_int)
         self.assertTrue(all(isinstance(c, str) for c in model.get_categories()))
 
         # 5. Numpy array of strings
         y_np_str = np.array(["A" if i % 2 == 0 else "B" for i in range(100)])
-        model = APLRClassifier(random_state=0, m=10)
+        model = APLRClassifier(term_type="aplr", random_state=0, m=10)
         model.fit(X, y_np_str)
         self.assertTrue(all(isinstance(c, str) for c in model.get_categories()))
 
         # 6. Pandas Series of integers
         y_pd_int = pd.Series([i % 2 for i in range(100)])
-        model = APLRClassifier(random_state=0, m=10)
+        model = APLRClassifier(term_type="aplr", random_state=0, m=10)
         model.fit(X, y_pd_int)
         self.assertTrue(all(isinstance(c, str) for c in model.get_categories()))
 
         # 7. Pandas Series of strings
         y_pd_str = pd.Series(["A" if i % 2 == 0 else "B" for i in range(100)])
-        model = APLRClassifier(random_state=0, m=10)
+        model = APLRClassifier(term_type="aplr", random_state=0, m=10)
         model.fit(X, y_pd_str)
         self.assertTrue(all(isinstance(c, str) for c in model.get_categories()))
 
@@ -442,7 +443,7 @@ class TestAPLRPreprocessing(unittest.TestCase):
         sample_weight = np.array([1, 1, 1, 10, 1, 1, 1, 1, 10, 1])
         cv_observations = np.array([[1], [1], [1], [1], [1], [1], [1], [1], [-1], [-1]])
 
-        model = APLRClassifier(preprocess=True)
+        model = APLRClassifier(term_type="aplr", preprocess=True)
         model.fit(X, y, sample_weight=sample_weight, cv_observations=cv_observations)
 
         preprocessor = model.APLRClassifier.preprocessor
@@ -472,7 +473,7 @@ class TestAPLRPreprocessing(unittest.TestCase):
         cv_observations = np.array([[1], [1], [1], [1], [1], [1], [-1], [-1]])
 
         # A column with all NaNs should be imputed with 0 by the preprocessor.
-        model = APLRRegressor(preprocess=True)
+        model = APLRRegressor(term_type="aplr", preprocess=True)
         model.fit(X_train, y_train, cv_observations=cv_observations)
         preprocessor = model.APLRRegressor.preprocessor
         self.assertAlmostEqual(preprocessor.numeric_imputers_["feat2"].median_, 0.0)
@@ -490,7 +491,7 @@ class TestAPLRPreprocessing(unittest.TestCase):
 
         # Define CV folds to avoid random split issues with small dataset
         cv_observations = np.array([[1], [1], [1], [1], [1], [1], [-1], [-1]])
-        model = APLRRegressor(preprocess=True)
+        model = APLRRegressor(term_type="aplr", preprocess=True)
         model.fit(X_train, y_train, cv_observations=cv_observations)
 
         preprocessor = model.APLRRegressor.preprocessor
@@ -516,7 +517,7 @@ class TestAPLRPreprocessing(unittest.TestCase):
         y_train = np.array([1, 2, 3, 4, 5, 6, 7, 8])
         cv_observations = np.array([[1], [1], [1], [1], [1], [1], [-1], [-1]])
 
-        model = APLRRegressor(preprocess=False)
+        model = APLRRegressor(term_type="aplr", preprocess=False)
         model.fit(X_train, y_train, cv_observations=cv_observations)
 
         # X_test has a new column 'feat2' which was not in X_train
@@ -537,7 +538,7 @@ class TestAPLRPreprocessing(unittest.TestCase):
         y_train = np.array([1, 2, 3, 4, 5, 6, 7, 8])
         cv_observations = np.array([[1], [1], [1], [1], [1], [1], [-1], [-1]])
 
-        model = APLRRegressor(preprocess=True)
+        model = APLRRegressor(term_type="aplr", preprocess=True)
         model.fit(X_train, y_train, cv_observations=cv_observations)
 
         # X_test has a new column 'feat2' which was not in X_train
@@ -554,8 +555,8 @@ class TestAPLRPreprocessing(unittest.TestCase):
         error_message_classifier = "The number of categories must be at least 2."
 
         models_to_test = [
-            (APLRRegressor(), error_message_regressor),
-            (APLRClassifier(), error_message_classifier),
+            (APLRRegressor(term_type="aplr"), error_message_regressor),
+            (APLRClassifier(term_type="aplr"), error_message_classifier),
         ]
         inputs_to_test = [pd.DataFrame({"feat1": [1]}), np.array([[1]])]
 
@@ -602,7 +603,7 @@ class TestAPLRPreprocessing(unittest.TestCase):
                 fit_kwargs = {}
                 if isinstance(X_fit_input, np.ndarray):
                     fit_kwargs["X_names"] = [f"feat{i+1}" for i in range(n_features)]
-                model = APLRRegressor(m=10, v=0.1, random_state=0, preprocess=True)
+                model = APLRRegressor(term_type="aplr", m=10, v=0.1, random_state=0, preprocess=True)
                 model.fit(X_fit_input, y_train, **fit_kwargs)
                 predictions = model.predict(X_predict_input)
                 # Check shape and type
@@ -639,7 +640,7 @@ class TestAPLRPreprocessing(unittest.TestCase):
         y_train = np.random.rand(n_train)
 
         # 2. Fit the model
-        model = APLRRegressor(m=10, v=0.1, random_state=0, preprocess=True)
+        model = APLRRegressor(term_type="aplr", m=10, v=0.1, random_state=0, preprocess=True)
         model.fit(X_train_df, y_train)
 
         # 3. Create prediction data
@@ -690,7 +691,7 @@ class TestAPLRPreprocessing(unittest.TestCase):
         y_single = np.array([1.0])
 
         # 2. Create a model with preprocessing disabled
-        model = APLRRegressor(preprocess=False, random_state=0)
+        model = APLRRegressor(term_type="aplr", preprocess=False, random_state=0)
 
         # 3. Test fitting with a NumPy array (should work)
         try:
@@ -702,7 +703,7 @@ class TestAPLRPreprocessing(unittest.TestCase):
 
         # 4. Test fitting with a purely numeric DataFrame (should work)
         try:
-            model = APLRRegressor(preprocess=False, random_state=0)
+            model = APLRRegressor(term_type="aplr", preprocess=False, random_state=0)
             model.fit(X_train_df_numeric, y_train)
             predictions = model.predict(X_train_df_numeric)
             self.assertEqual(predictions.shape, (100,))
@@ -736,7 +737,7 @@ class TestAPLRPythonAPI(unittest.TestCase):
         options.update(kwargs)
         fit_options = dict(fit_kwargs or {})
         sample_weight = fit_options.pop("sample_weight", self.weights)
-        return APLRRegressor(**options).fit(
+        return APLRRegressor(term_type="aplr", **options).fit(
             self.X,
             self.y if y is None else y,
             sample_weight=sample_weight,
@@ -755,7 +756,7 @@ class TestAPLRPythonAPI(unittest.TestCase):
             "preprocess": False,
         }
         options.update(kwargs)
-        return APLRClassifier(**options).fit(
+        return APLRClassifier(term_type="aplr", **options).fit(
             self.X,
             self.labels,
             sample_weight=self.weights,
@@ -827,7 +828,7 @@ class TestAPLRPythonAPI(unittest.TestCase):
             np.testing.assert_allclose(matrix_output, dataframe_output)
 
     def test_regressor_parameter_round_trip_for_every_exposed_parameter(self):
-        model = APLRRegressor()
+        model = APLRRegressor(term_type="aplr")
         values = {
             "m": 17,
             "v": 0.13,
@@ -965,7 +966,7 @@ class TestAPLRPythonAPI(unittest.TestCase):
         )
 
     def test_python_wrapper_rejects_invalid_inputs(self):
-        model = APLRRegressor(preprocess=False)
+        model = APLRRegressor(term_type="aplr", preprocess=False)
         with self.assertRaises(RuntimeError):
             model.fit(self.X, self.y[:-1])
         with self.assertRaises(RuntimeError):
@@ -973,15 +974,15 @@ class TestAPLRPythonAPI(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             model.fit(self.X, self.y, X_names=["only_one_name"])
         with self.assertRaises(RuntimeError):
-            APLRRegressor(loss_function="unknown").fit(self.X, self.y)
+            APLRRegressor(term_type="aplr", loss_function="unknown").fit(self.X, self.y)
         with self.assertRaises(RuntimeError):
-            APLRClassifier().fit(self.X, np.array(["only"] * len(self.y)))
+            APLRClassifier(term_type="aplr").fit(self.X, np.array(["only"] * len(self.y)))
 
         # 5. Test fitting with a DataFrame containing non-numeric data (should fail)
         X_train_df_mixed = self.X_df.copy()
         X_train_df_mixed["category"] = np.where(self.X_df["level"] > 0, "A", "B")
         y_single = self.y.copy()
-        model = APLRRegressor(preprocess=False, random_state=0)
+        model = APLRRegressor(term_type="aplr", preprocess=False, random_state=0)
         with self.assertRaisesRegex(
             RuntimeError,
             "Cannot convert DataFrame to matrix if it contains non-numeric columns. "
@@ -1138,6 +1139,7 @@ class TestAPLRPythonAPI(unittest.TestCase):
             [f"class_{index % 3}" for index in range(len(self.y))]
         )
         model = APLRClassifier(
+            term_type="aplr",
             m=12, v=0.2, cv_folds=2, bins=6, random_state=3, n_jobs=1, preprocess=False
         )
         model.fit(
@@ -1155,11 +1157,11 @@ class TestAPLRPythonAPI(unittest.TestCase):
             model.get_logit_model("missing category")
 
         with self.assertRaises(RuntimeError):
-            APLRClassifier(preprocess=False).fit(
+            APLRClassifier(term_type="aplr", preprocess=False).fit(
                 self.X, np.array(["only"] * len(self.y))
             )
         with self.assertRaises(RuntimeError):
-            APLRClassifier(preprocess=False).fit(
+            APLRClassifier(term_type="aplr", preprocess=False).fit(
                 self.X, self.labels, sample_weight=np.zeros(len(self.y))
             )
 
@@ -1200,8 +1202,8 @@ class TestAPLRPythonAPI(unittest.TestCase):
             self._fit_classifier(fit_kwargs={"interaction_constraints": [[0, 99]]})
 
     def test_unfitted_public_api_guards(self):
-        regressor = APLRRegressor(preprocess=False)
-        classifier = APLRClassifier(preprocess=False)
+        regressor = APLRRegressor(term_type="aplr", preprocess=False)
+        classifier = APLRClassifier(term_type="aplr", preprocess=False)
         with self.assertRaises(RuntimeError):
             regressor.predict(self.X)
         self.assertEqual(regressor.get_term_names(), [])
@@ -1484,11 +1486,13 @@ class TestAPLRTuner(unittest.TestCase):
         errors = [res["cv_error"] for res in cv_results]
         self.assertEqual(errors, sorted(errors))
 
-        with self.assertRaisesRegex(
-            ValueError, "sequential_tuning=True requires parameters to be a dictionary"
-        ):
-            tuner_list = APLRTuner(parameters=[{"v": [0.1]}], sequential_tuning=True)
-            tuner_list.fit(self.X_reg, self.y_reg)
+        for sequential_tuning in (False, True):
+            for invalid in ([], "v", None, [{"v": [0.1]}, "v"]):
+                with self.assertRaisesRegex(
+                    ValueError,
+                    "parameters must be a dictionary or a non-empty list of dictionaries",
+                ):
+                    APLRTuner(invalid, sequential_tuning=sequential_tuning)
 
     def test_sequential_tuning_classifier(self):
         """Tests sequential tuning for APLRClassifier."""
@@ -1576,7 +1580,7 @@ class TestAPLRCvResults(unittest.TestCase):
         sample_weight = 1.0 + np.random.rand(100)
 
         cv_folds = 4
-        model = APLRRegressor(m=10, v=0.1, cv_folds=cv_folds, random_state=0)
+        model = APLRRegressor(term_type="aplr", m=10, v=0.1, cv_folds=cv_folds, random_state=0)
 
         # 2. Test that accessing data before fitting raises an error
         with self.assertRaises(RuntimeError):
@@ -1660,7 +1664,7 @@ class TestAPLRCvResults(unittest.TestCase):
 
         # 8. Test APLRClassifier
         y_class = np.where(y > np.mean(y), "A", "B")
-        classifier = APLRClassifier(m=10, v=0.1, cv_folds=cv_folds, random_state=0)
+        classifier = APLRClassifier(term_type="aplr", m=10, v=0.1, cv_folds=cv_folds, random_state=0)
         classifier.fit(X, y_class)
 
         # Check that data exists in one of the logit models
@@ -1692,7 +1696,7 @@ class TestAPLRCvResults(unittest.TestCase):
         # Fold 1: last 50 obs are validation, rest are training
         cv_observations[50:, 1] = -1
 
-        model = APLRRegressor(m=10, v=0.1, random_state=0)
+        model = APLRRegressor(term_type="aplr", m=10, v=0.1, random_state=0)
 
         # 2. Fit model with cv_observations
         model.fit(X, y, cv_observations=cv_observations)
@@ -1716,7 +1720,7 @@ class TestMemorySafety(unittest.TestCase):
         self.group = np.repeat(np.arange(8), 10)
 
     def _regressor(self, **kwargs):
-        return APLRRegressor(**{"m": 30, "n_jobs": 1, "cv_folds": 2, **kwargs})
+        return APLRRegressor(**{"term_type": "aplr", "m": 30, "n_jobs": 1, "cv_folds": 2, **kwargs})
 
     def test_group_with_incorrect_length_is_rejected(self):
         for loss_function in ["mse", "group_mse", "group_mse_cycle"]:
@@ -1801,9 +1805,9 @@ class TestMemorySafety(unittest.TestCase):
         )
 
         options = {"m": 30, "n_jobs": 1, "cv_folds": 2}
-        classifier = APLRClassifier(**options).fit(X_df, labels)
+        classifier = APLRClassifier(term_type="aplr", **options).fit(X_df, labels)
         classifier.fit(self.X[:, :2], two_labels)
-        expected = APLRClassifier(**options).fit(self.X[:, :2], two_labels)
+        expected = APLRClassifier(term_type="aplr", **options).fit(self.X[:, :2], two_labels)
         self.assertEqual(classifier.get_categories(), expected.get_categories())
         np.testing.assert_array_equal(
             classifier.predict_class_probabilities(self.X[:, :2]),
@@ -1859,7 +1863,7 @@ class TestBoostingConsistency(unittest.TestCase):
         for name, parameters in cases.items():
             with self.subTest(name):
                 y = np.exp(self.y / 10.0) if "link_function" in parameters else self.y
-                model = APLRRegressor(m=200, n_jobs=1, **parameters)
+                model = APLRRegressor(term_type="aplr", m=200, n_jobs=1, **parameters)
                 model.fit(self.X, y, cv_observations=cv_observations)
                 errors = model.get_validation_error_steps()
                 folds_continuing_after_the_first_phase = 0
@@ -1879,6 +1883,7 @@ class TestBoostingConsistency(unittest.TestCase):
     def test_m_does_not_influence_the_first_boosting_steps(self):
         def fit(m):
             return APLRRegressor(
+                term_type="aplr",
                 m=m,
                 n_jobs=1,
                 cv_folds=2,
@@ -1902,10 +1907,10 @@ class TestArgumentsAndEdgeCases(unittest.TestCase):
         self.y = self.X[:, 0] + 0.3 * self.rng.normal(size=400)
 
     def _regressor(self, **kwargs):
-        return APLRRegressor(**{"m": 100, "n_jobs": 1, **kwargs})
+        return APLRRegressor(**{"term_type": "aplr", "m": 100, "n_jobs": 1, **kwargs})
 
     def _classifier(self, **kwargs):
-        return APLRClassifier(**{"m": 100, "n_jobs": 1, **kwargs})
+        return APLRClassifier(**{"term_type": "aplr", "m": 100, "n_jobs": 1, **kwargs})
 
     def test_classifier_arguments_refer_to_the_original_columns(self):
         X = pd.DataFrame(
@@ -2121,6 +2126,7 @@ class TestCurvature(unittest.TestCase):
                         / 2.0
                     )
                     model = APLRRegressor(
+                        term_type="aplr",
                         m=100,
                         n_jobs=1,
                         loss_function=loss_function,
@@ -2152,6 +2158,7 @@ class TestCurvature(unittest.TestCase):
                 y[in_region & (rng.random(1000) < 0.99)] = 0.0
                 expected[in_region] *= 0.01
                 model = APLRRegressor(
+                    term_type="aplr",
                     m=100,
                     n_jobs=1,
                     loss_function="negative_binomial",
@@ -2178,7 +2185,7 @@ class TestTermsAreCappedToTrainingRange(unittest.TestCase):
         self.extreme = np.concatenate(
             [rng.uniform(-10.0, 10.0, size=(200, 3)), rng.uniform(-1.0, 1.0, (200, 3))]
         )
-        self.regressor = APLRRegressor(m=200, n_jobs=1).fit(self.X, self.y)
+        self.regressor = APLRRegressor(term_type="aplr", m=200, n_jobs=1).fit(self.X, self.y)
 
     def check_contributions(self, model):
         in_training = np.asarray(model.calculate_local_term_contribution(self.X, False))
@@ -2237,7 +2244,7 @@ class TestTermsAreCappedToTrainingRange(unittest.TestCase):
 
     def test_main_effects_are_constant_outside_the_training_range(self):
         # Randomly drawn folds differ between platforms
-        model = APLRRegressor(m=200, n_jobs=1, max_interaction_level=0).fit(
+        model = APLRRegressor(term_type="aplr", m=200, n_jobs=1, max_interaction_level=0).fit(
             self.X, self.y, cv_observations=make_cv_observations(len(self.y), 5)
         )
         for predictor in range(3):
@@ -2255,7 +2262,7 @@ class TestTermsAreCappedToTrainingRange(unittest.TestCase):
                 self.assertGreater(abs(not_capped[0] - not_capped[1]), 0.1)
 
     def test_classifier(self):
-        model = APLRClassifier(m=100, n_jobs=1).fit(self.X, self.labels)
+        model = APLRClassifier(term_type="aplr", m=100, n_jobs=1).fit(self.X, self.labels)
         logit_models = [model.get_logit_model(c) for c in model.get_categories()]
         for logit_model in logit_models:
             self.check_contributions(logit_model)
@@ -2324,7 +2331,7 @@ class TestTermsAreCappedToTrainingRange(unittest.TestCase):
         self.assertGreater(max(largest_differences), 0.1)
 
     def test_main_effect_shapes_agree_with_affiliation_shapes(self):
-        model = APLRRegressor(m=200, n_jobs=1, max_interaction_level=0).fit(
+        model = APLRRegressor(term_type="aplr", m=200, n_jobs=1, max_interaction_level=0).fit(
             self.X, self.y
         )
         for affiliation, (predictor,) in zip(
@@ -2418,7 +2425,7 @@ class TestTrainingDoesNotDependOnLevels(unittest.TestCase):
 
     def _get_starting_point(self, sample_weight=np.empty(0), **parameters):
         # The learning rate is so low that the first boosting step has practically no effect
-        model = APLRRegressor(m=1, v=1e-9, n_jobs=1, **parameters)
+        model = APLRRegressor(term_type="aplr", m=1, v=1e-9, n_jobs=1, **parameters)
         model.fit(
             self.X,
             self.y,
@@ -2472,9 +2479,9 @@ class TestChangesIn1029(unittest.TestCase):
         self.assertEqual(APLRClassifier().m, 10000)
         self.assertEqual({p["m"] for p in APLRTuner().parameter_grid}, {10000})
         X_extreme = self.X * 10
-        classifier = APLRClassifier(m=50, n_jobs=1)
+        classifier = APLRClassifier(term_type="aplr", m=50, n_jobs=1)
         classifier.fit(self.X, np.where(self.y > 0, "b", "a"))
-        regressor = APLRRegressor(m=50, n_jobs=1).fit(self.X, self.y)
+        regressor = APLRRegressor(term_type="aplr", m=50, n_jobs=1).fit(self.X, self.y)
         for predict in [classifier.predict_class_probabilities, regressor.predict]:
             np.testing.assert_array_equal(predict(X_extreme), predict(X_extreme, True))
             self.assertFalse(
@@ -2490,6 +2497,7 @@ class TestChangesIn1029(unittest.TestCase):
             return y - predictions
 
         APLRRegressor(
+            term_type="aplr",
             m=10,
             n_jobs=1,
             loss_function="custom_function",
@@ -2508,6 +2516,7 @@ class TestChangesIn1029(unittest.TestCase):
         y = 5.0 * ((X[:, 0] > 0) & (X[:, 1] > 0) & (X[:, 2] > 0)) * (1 + X[:, 3])
         X = np.column_stack([X, X[:, :3], X[:, 0] + X[:, 1]])
         model = APLRRegressor(
+            term_type="aplr",
             m=300, n_jobs=1, max_interaction_level=5, penalty_for_interactions=0.0
         ).fit(X, y, cv_observations=make_cv_observations(500, 3))
         # 0.32 if all of the redundant conditions are removed, otherwise 0.29

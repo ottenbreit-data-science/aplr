@@ -1,5 +1,6 @@
 import pickle
 import unittest
+from unittest.mock import ANY
 
 import numpy as np
 import pandas as pd
@@ -217,7 +218,7 @@ class TestSplineRegressor(unittest.TestCase):
             np.testing.assert_allclose(
                 self._evaluate_formula(formula, X_new[:, predictors].T), expected, atol=1e-9 * np.ptp(expected)
             )
-        self.assertEqual(APLRRegressor(m=5).fit(X, y).get_spline_formulas(), {})
+        self.assertEqual(APLRRegressor(m=5, term_type="aplr").fit(X, y).get_spline_formulas(), {})
 
     def test_max_terms(self):
         folds = np.where(np.arange(len(self.y)) % 5, 1, -1)[:, None]
@@ -482,6 +483,8 @@ class TestSplineRegressor(unittest.TestCase):
             ({}, {"prioritized_predictors_indexes": [1]}),
             ({"interaction_knots": 1}, {}),
             ({"spline_degrees_of_freedom": 0.5}, {}),
+            ({"interaction_degrees_of_freedom": 0.5}, {}),
+            ({"interaction_degrees_of_freedom_multiplier": -1.0}, {}),
         ):
             with self.assertRaises(RuntimeError):
                 SplineRegressor(**parameters).fit(self.X, self.y, **arguments)
@@ -512,22 +515,133 @@ class TestSplineRegressor(unittest.TestCase):
     def test_defaults(self):
         for model_class in (APLRRegressor, APLRClassifier):
             model = model_class()
-            self.assertEqual(model.spline_degrees_of_freedom, 3.0)
-            self.assertEqual(model.interaction_degrees_of_freedom, 6.0)
+            self.assertEqual(model.spline_degrees_of_freedom, 0.0)
+            self.assertEqual(model.interaction_degrees_of_freedom, 0.0)
+            self.assertEqual(model.interaction_degrees_of_freedom_multiplier, 2.0)
             self.assertEqual(model.interaction_knots, 10)
+            self.assertEqual(model.penalty_for_interactions, 0.5)
+
+    def test_automatic_degrees_of_freedom(self):
+        generator = np.random.default_rng(0)
+        X = generator.normal(size=(1501, 2))
+        y = X[:, 0] + generator.normal(size=1501)
+        few_claims = np.where(np.arange(1501) < 750, np.exp(y), 0.0)
+        weights = np.ones(1501)
+        weights[:10] = 1000.0
+        options = {"m": 2, "n_jobs": 2}
+        for response, arguments, parameters, expected in (
+            (y[:300], {}, {}, (3, 6)),  # One of them has the most common value
+            (y[:301], {}, {}, (4, 8)),
+            (y[:1500], {}, {}, (4, 8)),
+            (y, {}, {}, (6, 12)),
+            (few_claims, {}, {}, (4, 8)),  # Only observations with claims are counted
+            (y, {"sample_weight": weights}, {}, (3, 6)),
+            (y, {"sample_weight": np.full(1501, 0.1)}, {}, (6, 12)),
+            (y, {}, {"spline_degrees_of_freedom": 2.0}, (2, 4)),
+            (y, {}, {"interaction_degrees_of_freedom_multiplier": 1.5}, (6, 9)),
+            (y, {}, {"spline_degrees_of_freedom": 4.0, "interaction_degrees_of_freedom_multiplier": 3.0}, (4, 12)),
+            (y, {}, {"interaction_degrees_of_freedom": 5.0}, (6, 5)),
+            (y, {}, {"interaction_degrees_of_freedom": 5.0, "interaction_degrees_of_freedom_multiplier": 3.0}, (6, 5)),
+        ):
+            model = SplineRegressor(**options, **parameters).fit(X[: len(response)], response, **arguments)
+            self.assertEqual(model.get_degrees_of_freedom_used(), expected)
+            self.assertEqual(pickle.loads(pickle.dumps(model)).get_degrees_of_freedom_used(), expected)
+        self.assertEqual(model.get_params()["spline_degrees_of_freedom"], 0.0)
+        self.assertTrue(np.isnan(SplineRegressor().get_degrees_of_freedom_used()).all())
+        self.assertTrue(np.isnan(APLRRegressor(term_type="aplr", **options).fit(X, y).get_degrees_of_freedom_used()).all())
+
+        rare = np.where(np.arange(1501) < 200, "rare", "common")
+        classifier = SplineClassifier(**options).fit(X, rare)
+        for category in classifier.get_categories():
+            self.assertEqual(classifier.get_logit_model(category).get_degrees_of_freedom_used(), (3, 6))
+
+    def test_automatic_degrees_of_freedom_without_unused_rows(self):
+        generator = np.random.default_rng(0)
+        X = generator.normal(size=(1000, 2))
+        y = X[:, 0] + generator.normal(size=1000)
+        labels = np.where(y > 0, "b", "a")
+        labels[:200] = "c"
+        folds = np.ones((1000, 2), dtype=int)
+        folds[::2, 0] = -1
+        folds[1::2, 1] = -1
+        folds[250:] = 0  # Not used in any fold
+        model = SplineRegressor(m=2, n_jobs=2).fit(X, y, cv_observations=folds)
+        self.assertEqual(model.get_degrees_of_freedom_used(), (3, 6))
+        classifier = SplineClassifier(m=2, n_jobs=2)
+        weights = np.ones(1000)
+        weights[:10] = 1000.0
+        for arguments, expected in (
+            ({}, (4, 8)),
+            ({"cv_observations": folds}, (3, 6)),
+            ({"sample_weight": weights}, (3, 6)),
+        ):
+            classifier.fit(X, labels, **arguments)
+            for category in classifier.get_categories():
+                self.assertEqual(classifier.get_logit_model(category).get_degrees_of_freedom_used(), expected)
+
+    def test_degrees_of_freedom_in_classification(self):
+        labels = np.where(self.y > np.median(self.y), "b", "a")
+        options = {"m": 30, "n_jobs": 2}
+        predictions = {}
+        for name, parameters, expected in (
+            ("default", {}, (4, 8)),
+            ("multiplier", {"interaction_degrees_of_freedom_multiplier": 3.0}, (4, 12)),
+            ("specified", {"interaction_degrees_of_freedom": 12.0}, (4, 12)),
+            ("both", {"interaction_degrees_of_freedom": 12.0, "interaction_degrees_of_freedom_multiplier": 1.5}, (4, 12)),
+            ("main effects", {"spline_degrees_of_freedom": 4.0, "interaction_degrees_of_freedom_multiplier": 1.5}, (4, 6)),
+        ):
+            model = SplineClassifier(**options, **parameters).fit(self.X, labels)
+            for category in model.get_categories():
+                self.assertEqual(model.get_logit_model(category).get_degrees_of_freedom_used(), expected, name)
+            predictions[name] = model.predict_class_probabilities(self.X)
+            restored = pickle.loads(pickle.dumps(model))
+            self.assertEqual(restored.get_params(), {**model.get_params(), "validation_ratio": ANY, "time_limit": ANY})
+            for refitted in (restored, SplineClassifier(**model.get_params())):
+                refitted.fit(self.X, labels)
+                np.testing.assert_array_equal(refitted.predict_class_probabilities(self.X), predictions[name])
+        np.testing.assert_array_equal(predictions["multiplier"], predictions["specified"])
+        np.testing.assert_array_equal(predictions["both"], predictions["specified"])
+        self.assertFalse(np.array_equal(predictions["default"], predictions["specified"]))
+        for invalid in (0.0, np.inf, np.nan):
+            with self.assertRaises(RuntimeError):
+                SplineClassifier(interaction_degrees_of_freedom_multiplier=invalid, **options).fit(self.X, labels)
+
+    def test_models_saved_by_version_10_30_0(self):
+        """That version did not save the multiplier and the degrees of freedom that were used"""
+        labels = np.where(self.y > np.median(self.y), "b", "a")
+        options = {"m": 50, "n_jobs": 2, "spline_degrees_of_freedom": 3.0, "interaction_degrees_of_freedom": 6.0}
+        for model_class, y, predict, size in (
+            (SplineRegressor, self.y, "predict", 63),
+            (SplineClassifier, labels, "predict_class_probabilities", 36),
+        ):
+            model = model_class(penalty_for_interactions=0.5, **options).fit(self.X, y)
+            expected = getattr(model, predict)(self.X)
+            name = "APLRRegressor" if model_class is SplineRegressor else "APLRClassifier"
+            cpp_model = getattr(model, name)
+            older_cpp_model = type(cpp_model).__new__(type(cpp_model))
+            older_cpp_model.__setstate__(cpp_model.__getstate__()[:size])
+            state = {k: v for k, v in model.__dict__.items() if k != "interaction_degrees_of_freedom_multiplier"}
+            older_model = model_class.__new__(model_class)
+            older_model.__setstate__({**state, name: older_cpp_model})
+            np.testing.assert_array_equal(getattr(older_model, predict)(self.X), expected)
+            self.assertEqual(older_model.get_params()["interaction_degrees_of_freedom_multiplier"], 2.0)
+            if model_class is SplineRegressor:
+                self.assertEqual(older_model.get_degrees_of_freedom_used(), (3, 6))
+            older_model.fit(self.X, y)
+            np.testing.assert_array_equal(getattr(older_model, predict)(self.X), expected)
 
     def test_degrees_of_freedom_determine_smoothness(self):
         """Compares with only one boosting step, since the number of steps otherwise adjusts to the degrees of freedom."""
         x = np.linspace(-1, 1, 200)
         for name, y, options in (
             ("spline_degrees_of_freedom", self.y, {"max_interaction_level": 0}),
-            ("interaction_degrees_of_freedom", 5 * np.sin(4 * self.X[:, 0] * self.X[:, 1]), {}),
+            ("interaction_degrees_of_freedom_multiplier", 5 * np.sin(4 * self.X[:, 0] * self.X[:, 1]), {}),
         ):
             arguments = {} if options else {"interactions_without_main_effects": [[0, 1]]}
             X = self.X[:, :1] if options else self.X[:, :2]
             curvature = []
-            for degrees_of_freedom in (20.0, 6.0, 3.5):
-                model = SplineRegressor(m=1, **{name: degrees_of_freedom}, **options).fit(X, y, **arguments)
+            for value in (20.0, 6.0, 3.5) if options else (10.0, 3.0, 1.5):
+                model = SplineRegressor(m=1, **{name: value}, **options).fit(X, y, **arguments)
                 self.assertEqual(len(model.get_term_names()), 2)
                 line = np.column_stack([x, np.full(200, 0.9)])[:, : X.shape[1]]
                 curvature.append(np.mean(np.diff(model.predict(line, False), 2) ** 2))
@@ -536,11 +650,106 @@ class TestSplineRegressor(unittest.TestCase):
     def test_default_tuner_tries_both_term_types(self):
         grid = APLRTuner().parameter_grid
         self.assertEqual({parameters["term_type"] for parameters in grid}, {"aplr", "spline"})
-        self.assertEqual(APLRRegressor().term_type, "aplr")
-        self.assertEqual(APLRClassifier().term_type, "aplr")
+
+    def test_splines_are_the_default(self):
+        labels = np.where(self.y > np.median(self.y), "b", "a")
+        for model_class, y, predict in (
+            (APLRRegressor, self.y, "predict"),
+            (APLRClassifier, labels, "predict_class_probabilities"),
+        ):
+            model = model_class(m=20, n_jobs=2).fit(self.X, y)
+            self.assertEqual(model.term_type, "spline")
+            explicit = model_class(m=20, n_jobs=2, term_type="spline", penalty_for_interactions=0.5).fit(self.X, y)
+            np.testing.assert_array_equal(getattr(model, predict)(self.X), getattr(explicit, predict)(self.X))
+            with self.assertRaisesRegex(RuntimeError, 'Use term_type "aplr"'):
+                model_class(m=20).fit(self.X, y, prioritized_predictors_indexes=[1])
+
+    def test_models_from_versions_without_splines(self):
+        labels = np.where(self.y > np.median(self.y), "b", "a")
+        for model_class, y, predict in (
+            (APLRRegressor, self.y, "predict"),
+            (APLRClassifier, labels, "predict_class_probabilities"),
+        ):
+            model = model_class(m=20, n_jobs=2, term_type="aplr", penalty_for_interactions=0.5).fit(self.X, y)
+            state = model.__getstate__() if hasattr(model, "__getstate__") else model.__dict__
+            state = {name: value for name, value in state.items() if "degrees_of_freedom" not in name and name != "term_type"}
+            older_model = model_class()
+            older_model.__setstate__(state)
+            self.assertEqual(older_model.term_type, "aplr")
+            np.testing.assert_array_equal(getattr(model, predict)(self.X), getattr(older_model, predict)(self.X))
+            older_model.fit(self.X, y)  # Still piecewise linear terms when trained again
+            np.testing.assert_array_equal(getattr(model, predict)(self.X), getattr(older_model, predict)(self.X))
+
+    def test_tuner_without_term_type(self):
+        """Dictionaries without term_type use the default, where ridge_penalty has no effect"""
+        parameters = {"m": [30], "min_observations_in_split": [0.3, 0.5], "ridge_penalty": [0, 0.1]}
+        for term_type, sequential_tuning, number_of_models in (
+            (None, False, 2),
+            (None, True, 2),
+            ("aplr", False, 4),
+            ("aplr", True, 3),
+        ):
+            with self.subTest(term_type=term_type, sequential_tuning=sequential_tuning):
+                grid = parameters if term_type is None else {**parameters, "term_type": [term_type]}
+                tuner = APLRTuner(grid, sequential_tuning=sequential_tuning)
+                tuner.fit(self.X, self.y)
+                self.assertEqual(len(tuner.get_cv_results()), number_of_models)
+                self.assertEqual(tuner.get_best_estimator().term_type, term_type or "spline")
+
+    def test_default_tuner_grid_for_each_term_type(self):
+        grid = APLRTuner().parameter_grid
+        splines = [parameters for parameters in grid if parameters["term_type"] == "spline"]
+        self.assertEqual((len(grid), len(splines)), (33, 15))
+        self.assertEqual({p["spline_degrees_of_freedom"] for p in splines}, {3, 4, 6})
+        self.assertEqual({p["interaction_degrees_of_freedom_multiplier"] for p in splines}, {1, 2})
+        self.assertEqual({p["penalty_for_interactions"] for p in splines}, {0, 0.5, 1})
+        for parameters in grid:  # Only parameters that have an effect
+            self.assertEqual("ridge_penalty" in parameters, parameters["term_type"] == "aplr")
+            self.assertEqual("spline_degrees_of_freedom" in parameters, parameters["term_type"] == "spline")
+            APLRRegressor(**parameters)
+
+    def test_tuner_with_several_dictionaries(self):
+        parameters = [
+            {"term_type": ["aplr"], "m": [30], "ridge_penalty": [0, 0.1], "max_interaction_level": [0, 1]},
+            {"term_type": ["spline"], "m": [30], "spline_degrees_of_freedom": [2.0, 4.0]},
+        ]
+        for sequential_tuning, expected in ((False, {"aplr": 4, "spline": 2}), (True, {"aplr": 3, "spline": 2})):
+            tuner = APLRTuner(parameters, sequential_tuning=sequential_tuning)
+            tuner.fit(self.X, self.y)
+            results = tuner.get_cv_results()
+            for term_type, number_of_models in expected.items():
+                self.assertEqual(sum(r["term_type"] == term_type for r in results), number_of_models)
+            self.assertEqual(tuner.get_best_estimator().get_cv_error(), min(r["cv_error"] for r in results))
+
+    def test_tuner_with_several_dictionaries_in_classification(self):
+        labels = np.where(self.y > np.median(self.y), "b", "a")
+        parameters = [
+            {"term_type": ["aplr"], "m": [20], "min_observations_in_split": [0.3, 0.5]},
+            {"term_type": ["spline"], "m": [20], "spline_degrees_of_freedom": [3.0, 6.0]},
+        ]
+        for sequential_tuning in (False, True):
+            tuner = APLRTuner(parameters, is_regressor=False, sequential_tuning=sequential_tuning)
+            tuner.fit(self.X, labels)
+            results = tuner.get_cv_results()
+            self.assertEqual(sorted(r["term_type"] for r in results), ["aplr", "aplr", "spline", "spline"])
+            best = tuner.get_best_estimator()
+            self.assertIsInstance(best, APLRClassifier)
+            self.assertEqual(best.get_cv_error(), results[0]["cv_error"])
+            np.testing.assert_array_equal(tuner.predict_proba(self.X), best.predict_proba(self.X))
+
+    def test_tuner_skips_identical_models_with_piecewise_linear_terms(self):
+        parameters = {
+            "spline_degrees_of_freedom": [2.0, 3.0],
+            "interaction_degrees_of_freedom": [0.0, 6.0],
+            "interaction_degrees_of_freedom_multiplier": [1.5, 2.0],
+            "interaction_knots": [5, 10],
+        }
+        self.assertEqual(len(APLRTuner({"term_type": ["aplr"], **parameters}).parameter_grid), 1)
+        self.assertEqual(len(APLRTuner(parameters).parameter_grid), 12)
+        self.assertEqual(len(APLRTuner({"term_type": ["spline"], **parameters}).parameter_grid), 12)
+        self.assertEqual(len(APLRTuner({"term_type": ["aplr", "spline"], **parameters}).parameter_grid), 13)
 
     def test_tuner_skips_identical_spline_models(self):
-        self.assertEqual(len(APLRTuner().parameter_grid), 27)
         parameters = {
             "term_type": ["aplr", "spline"],
             "max_interaction_level": [0, 1, 2],
@@ -575,6 +784,66 @@ class TestSplineRegressor(unittest.TestCase):
         tuner = APLRTuner(parameters, sequential_tuning=True)
         tuner.fit(self.X, self.y)
         self.assertEqual(len(tuner.get_cv_results()), 2)
+
+    def test_data_size_does_not_change_how_models_are_trained(self):
+        # Less is stored for each observation when there are more than 1000000 values. The models are
+        # the same just below and above this limit, because the additional predictors are constant.
+        rng = np.random.default_rng(3)
+        X = rng.normal(size=(5000, 4))
+        X[:, 1] = np.exp(2 * X[:, 1])  # Long tail, so this predictor is transformed
+        X[:, 2] = X[:, 2] > 0
+        y = np.sin(2 * X[:, 0]) + np.log(X[:, 1]) * X[:, 2] + X[:, 3] * X[:, 0] + rng.normal(size=5000) * 0.1
+        small_X, large_X = (np.hstack((X, np.zeros((5000, columns)))) for columns in (195, 197))
+        self.assertLess(small_X.size, 1000000)
+        self.assertGreater(large_X.size, 1000000)
+        group = np.arange(5000) % 7
+        for options, fit_options in (
+            ({}, {}),
+            ({"penalty_for_non_linearity": 0.3}, {}),
+            ({"num_first_steps_with_linear_effects_only": 5}, {}),
+            ({"loss_function": "group_mse_cycle", "validation_tuning_metric": "mse"}, {"group": group}),
+        ):
+            with self.subTest(options):
+                small, large = (
+                    SplineRegressor(n_jobs=2, m=30, **options).fit(data, y, **fit_options) for data in (small_X, large_X)
+                )
+                self.assertEqual(small.get_cv_error(), large.get_cv_error())
+                np.testing.assert_allclose(small.predict(small_X), large.predict(large_X), rtol=1e-12)
+
+    def test_no_interactions_when_penalty_is_one(self):
+        for fit_options in (
+            {},
+            {"predictor_penalties_for_interactions": [0.0] * self.X.shape[1]},
+            {"interactions_without_main_effects": [[0, 1]]},
+        ):
+            with self.subTest(fit_options):
+                model = SplineRegressor(n_jobs=2, m=30, penalty_for_interactions=1.0)
+                model.fit(self.X, self.y, **fit_options)
+                self.assertFalse([t for t in model.get_unique_term_affiliations() if "&" in t])
+
+    def test_tuner_skips_identical_spline_models_without_interactions(self):
+        parameters = {
+            "m": [30],
+            "max_interaction_level": [0, 1],
+            "penalty_for_interactions": [0.0, 1.0],
+            "interaction_degrees_of_freedom": [0.0, 6.0],
+            "interaction_degrees_of_freedom_multiplier": [1.0, 2.0],
+            "interaction_knots": [5, 10],
+        }
+        grid = APLRTuner(parameters).parameter_grid
+        # Without interactions, only one model is needed
+        with_interactions = [p for p in grid if p["max_interaction_level"] == 1 and p["penalty_for_interactions"] == 0]
+        self.assertEqual((len(grid), len(with_interactions)), (7, 6))
+        errors = {
+            SplineRegressor(n_jobs=2, m=30, **options).fit(self.X, self.y).get_cv_error()
+            for options in (
+                {"max_interaction_level": 0},
+                {"penalty_for_interactions": 1.0},
+                {"penalty_for_interactions": 1.0, "interaction_degrees_of_freedom": 6.0, "interaction_knots": 5},
+                {"penalty_for_interactions": 1.0, "interaction_degrees_of_freedom_multiplier": 1.0},
+            )
+        }
+        self.assertEqual(len(errors), 1)
 
     def test_tuner(self):
         tuner = APLRTuner({"term_type": ["aplr", "spline"], "m": [200], "n_jobs": [2]})
@@ -629,7 +898,7 @@ class TestSplineClassifier(unittest.TestCase):
 class TestSplinesDoNotAffectAPLR(unittest.TestCase):
     def test_terms_are_not_splines(self):
         X, signal, _ = _create_data(500)
-        model = APLRRegressor(m=50).fit(X, signal)
+        model = APLRRegressor(m=50, term_type="aplr").fit(X, signal)
         self.assertFalse(any(term.is_spline for term in model.APLRRegressor.terms))
 
 

@@ -63,6 +63,7 @@ private:
     std::map<TrainingCache::Key, std::vector<char>> necessary_given_terms; // Remembers results from add_necessary_given_terms_to_interaction
     MatrixXd X_train;
     VectorXd y_train;
+    std::vector<size_t> train_indexes;
     std::vector<size_t> validation_indexes;
     VectorXd sample_weight_train;
     MatrixXd X_validation;
@@ -171,6 +172,7 @@ private:
                                const std::vector<std::string> &X_names, const CvObservationsInFold &cv_observations_in_fold,
                                const std::vector<int> &monotonic_constraints, const VectorXi &group, const MatrixXd &other_data,
                                Eigen::Index fold_index);
+    void copy_predictors_to_training_and_validation_sets(const MatrixXd &X);
     void define_training_and_validation_sets(const MatrixXd &X, const VectorXd &y, const VectorXd &sample_weight,
                                              const CvObservationsInFold &cv_observations_in_fold, const VectorXi &group, const MatrixXd &other_data);
     void initialize(const std::vector<int> &monotonic_constraints);
@@ -229,7 +231,7 @@ private:
     void merge_similar_terms(const MatrixXd &X);
     void remove_unused_terms();
     void name_terms(const MatrixXd &X, const std::vector<std::string> &X_names);
-    void find_min_and_max_training_predictions_or_responses();
+    void find_min_and_max_training_predictions_or_responses(const MatrixXd &X);
     void write_output_to_cv_fold_models(Eigen::Index fold_index);
     void cleanup_after_fit();
     void check_term_integrity();
@@ -263,7 +265,9 @@ private:
     void throw_error_if_dispersion_parameter_is_invalid();
     VectorXd differentiate_predictions_wrt_linear_predictor();
     VectorXd differentiate2_predictions_wrt_linear_predictor();
-    void correct_mean_bias();
+    void correct_mean_bias(const MatrixXd &X);
+    VectorXd calculate_linear_predictor_for_rows(const MatrixXd &X, const std::vector<size_t> &row_indexes, bool cap_terms_to_minmax_in_training);
+    VectorXd calculate_training_predictions(const MatrixXd &X);
     void scale_response_if_using_log_link_function();
     void revert_scaling_if_using_log_link_function();
     void cap_predictions_to_minmax_in_training(VectorXd &predictions);
@@ -297,7 +301,10 @@ private:
     double calculate_spline_learning_rate(const SplineCandidate &candidate);
     bool spline_is_allowed_in_this_boosting_step(const SplineCandidate &candidate);
     void add_spline_candidate(SplineCandidate &&candidate);
-    void begin_spline_boosting();
+    VectorXd get_transformed_predictor(size_t predictor_index, const MatrixXd &X, const std::vector<size_t> &row_indexes);
+    bool linear_effect_is_needed(size_t predictor_index);
+    bool copies_of_predictors_are_needed();
+    void begin_spline_boosting(const MatrixXd &X);
     void fit_linear_effect(SplineCandidate &candidate);
     void return_to_the_best_boosting_step_for_splines();
     void fit_spline_main_effect(SplineCandidate &candidate);
@@ -306,15 +313,16 @@ private:
     void make_spline_monotonic(SplineCandidate &candidate);
     void fit_tensor_spline(SplineCandidate &candidate);
     void fit_active_splines(size_t number_of_best_splines_needed);
-    void add_spline_to_linear_predictor(const SplineCandidate &candidate, bool is_validation, VectorXd &linear_predictor);
+    void add_spline_to_linear_predictor(const SplineCandidate &candidate, const MatrixXd &X, bool is_validation, VectorXd &linear_predictor);
     SplineCandidate *find_best_spline(size_t boosting_step);
     void add_spline_to_model(SplineCandidate &selected);
     void save_splines_if_validation_error_is_lowest(double validation_error);
-    void create_spline_terms();
-    void execute_spline_boosting_steps(Eigen::Index fold_index);
+    void create_spline_terms(const MatrixXd &X);
+    void execute_spline_boosting_steps(Eigen::Index fold_index, const MatrixXd &X);
     void merge_splines();
     void merge_linear_effects_into_splines(const MatrixXd &X);
     void throw_error_if_parameters_are_not_supported_for_term_type(const std::vector<size_t> &prioritized_predictors_indexes);
+    void determine_degrees_of_freedom(const VectorXd &y, const VectorXd &sample_weight, const MatrixXi &cv_observations);
 
 public:
     double intercept;
@@ -378,8 +386,11 @@ public:
     double validation_ratio;
     double time_limit;
     std::string term_type{"aplr"}; // "aplr" for piecewise linear terms or "spline" for splines
-    double spline_degrees_of_freedom{3.0};      // In each boosting step, not including the intercept
-    double interaction_degrees_of_freedom{6.0}; // In each boosting step, not including the intercept
+    double spline_degrees_of_freedom{0.0};                 // In each boosting step, not including the intercept. 0 means automatic.
+    double interaction_degrees_of_freedom{0.0};            // As above, but 0 means that the multiplier is used
+    double interaction_degrees_of_freedom_multiplier{2.0}; // Relative to the degrees of freedom of main effects
+    double spline_degrees_of_freedom_used{NAN_DOUBLE};      // In training. NaN if the model does not have splines.
+    double interaction_degrees_of_freedom_used{NAN_DOUBLE}; // In training. NaN if the model does not have splines.
     size_t interaction_knots{10}; // Maximum number of knots for each predictor in tensor product splines
     std::function<VectorXd(const VectorXd &y, const VectorXd &predictions, const VectorXi &group, const MatrixXd &other_data)> calculate_custom_hessian_function;
     std::function<VectorXd(const VectorXd &linear_predictor)> calculate_custom_differentiate2_predictions_wrt_linear_predictor_function;
@@ -567,7 +578,7 @@ APLRRegressor::APLRRegressor(const APLRRegressor &other)
       preprocessor{other.preprocessor}, preprocess{other.preprocess}, validation_ratio{other.validation_ratio},
       calculate_custom_hessian_function{other.calculate_custom_hessian_function}, skip_hessian{other.skip_hessian},
       calculate_custom_differentiate2_predictions_wrt_linear_predictor_function{other.calculate_custom_differentiate2_predictions_wrt_linear_predictor_function},
-      progress_callback{other.progress_callback}, time_limit{other.time_limit}, term_type{other.term_type}, interaction_knots{other.interaction_knots}, spline_degrees_of_freedom{other.spline_degrees_of_freedom}, interaction_degrees_of_freedom{other.interaction_degrees_of_freedom}, fit_timer_started{false}, cv_fold_has_deadline{false}
+      progress_callback{other.progress_callback}, time_limit{other.time_limit}, term_type{other.term_type}, interaction_knots{other.interaction_knots}, spline_degrees_of_freedom{other.spline_degrees_of_freedom}, interaction_degrees_of_freedom{other.interaction_degrees_of_freedom}, interaction_degrees_of_freedom_multiplier{other.interaction_degrees_of_freedom_multiplier}, spline_degrees_of_freedom_used{other.spline_degrees_of_freedom_used}, interaction_degrees_of_freedom_used{other.interaction_degrees_of_freedom_used}, fit_timer_started{false}, cv_fold_has_deadline{false}
 {
 }
 
@@ -646,6 +657,9 @@ APLRRegressor &APLRRegressor::operator=(const APLRRegressor &other)
     interaction_knots = other.interaction_knots;
     spline_degrees_of_freedom = other.spline_degrees_of_freedom;
     interaction_degrees_of_freedom = other.interaction_degrees_of_freedom;
+    interaction_degrees_of_freedom_multiplier = other.interaction_degrees_of_freedom_multiplier;
+    spline_degrees_of_freedom_used = other.spline_degrees_of_freedom_used;
+    interaction_degrees_of_freedom_used = other.interaction_degrees_of_freedom_used;
     calculate_custom_hessian_function = other.calculate_custom_hessian_function;
     skip_hessian = other.skip_hessian;
     calculate_custom_differentiate2_predictions_wrt_linear_predictor_function = other.calculate_custom_differentiate2_predictions_wrt_linear_predictor_function;
@@ -739,6 +753,7 @@ void APLRRegressor::fit_internal(const MatrixXd &X, const VectorXd &y, const Vec
     preprocess_predictor_learning_rates_and_penalties(X, predictor_learning_rates, predictor_penalties_for_non_linearity,
                                                       predictor_penalties_for_interactions);
     throw_error_if_parameters_are_not_supported_for_term_type(prioritized_predictors_indexes);
+    determine_degrees_of_freedom(y, sample_weight_used, cv_observations);
     preprocess_predictor_min_observations_in_split(X, predictor_min_observations_in_split);
     calculate_min_and_max_predictor_values_in_training(X);
     try
@@ -1149,27 +1164,27 @@ void APLRRegressor::fit_model_for_cv_fold(const MatrixXd &X, const VectorXd &y, 
     scale_response_if_using_log_link_function();
     initialize(monotonic_constraints);
     if (term_type == "spline")
-        execute_spline_boosting_steps(fold_index);
+        execute_spline_boosting_steps(fold_index, X);
     else
         execute_boosting_steps(fold_index);
     print_final_summary();
     find_optimal_m_and_update_model_accordingly();
-    merge_similar_terms(X_train);
+    merge_similar_terms(X_train.rows() > 0 ? X_train : X);
     remove_unused_terms();
     if (mean_bias_correction)
-        correct_mean_bias();
+        correct_mean_bias(X);
     revert_scaling_if_using_log_link_function();
     set_term_coefficients();
     name_terms(X, X_names);
     // Splines can extrapolate poorly and are therefore trained without extrapolation
-    VectorXd predictions_validation{term_type == "spline" ? transform_linear_predictor_to_predictions(calculate_linear_predictor(X_validation, true), link_function, calculate_custom_transform_linear_predictor_to_predictions_function)
+    VectorXd predictions_validation{term_type == "spline" ? transform_linear_predictor_to_predictions(calculate_linear_predictor_for_rows(X, validation_indexes, true), link_function, calculate_custom_transform_linear_predictor_to_predictions_function)
                                                 : predict_internal(X_validation, false)};
     cv_validation_predictions_all_folds[fold_index] = predictions_validation;
     cv_y_all_folds[fold_index] = y_validation;
     cv_sample_weight_all_folds[fold_index] = sample_weight_validation;
     cv_validation_indexes_all_folds[fold_index] = Eigen::Map<const Vector<size_t, -1>>(validation_indexes.data(), validation_indexes.size()).cast<int>();
     min_validation_error_for_current_fold = calculate_validation_error(predictions_validation, validation_tuning_metric);
-    find_min_and_max_training_predictions_or_responses();
+    find_min_and_max_training_predictions_or_responses(X);
     write_output_to_cv_fold_models(fold_index);
     cleanup_after_fit();
     // check_term_integrity();
@@ -1555,12 +1570,31 @@ CvObservations APLRRegressor::preprocess_cv_observations(const MatrixXi &cv_obse
     return output;
 }
 
+void APLRRegressor::copy_predictors_to_training_and_validation_sets(const MatrixXd &X)
+{
+    if (!copies_of_predictors_are_needed())
+    {
+        X_train.resize(0, X.cols());
+        X_validation.resize(0, X.cols());
+        return;
+    }
+    X_train.resize(train_indexes.size(), X.cols());
+    X_validation.resize(validation_indexes.size(), X.cols());
+    for (Eigen::Index col = 0; col < X.cols(); ++col)
+    {
+        for (size_t i = 0; i < train_indexes.size(); ++i)
+            X_train(i, col) = X(train_indexes[i], col);
+        for (size_t i = 0; i < validation_indexes.size(); ++i)
+            X_validation(i, col) = X(validation_indexes[i], col);
+    }
+}
+
 void APLRRegressor::define_training_and_validation_sets(const MatrixXd &X, const VectorXd &y, const VectorXd &sample_weight,
                                                         const CvObservationsInFold &cv_observations_in_fold, const VectorXi &group,
                                                         const MatrixXd &other_data)
 {
     size_t y_size{static_cast<size_t>(y.size())};
-    std::vector<size_t> train_indexes;
+    train_indexes.clear();
     validation_indexes.clear();
     train_indexes.reserve(y_size);
     validation_indexes.reserve(y_size);
@@ -1577,20 +1611,12 @@ void APLRRegressor::define_training_and_validation_sets(const MatrixXd &X, const
     validation_indexes.shrink_to_fit();
 
     // Defining train and test matrices
-    X_train.resize(train_indexes.size(), X.cols());
+    copy_predictors_to_training_and_validation_sets(X);
     y_train.resize(train_indexes.size());
     sample_weight_train.resize(std::min(train_indexes.size(), static_cast<size_t>(sample_weight.size())));
-    X_validation.resize(validation_indexes.size(), X.cols());
     y_validation.resize(validation_indexes.size());
     sample_weight_validation.resize(std::min(validation_indexes.size(), static_cast<size_t>(sample_weight.size())));
     // Populating train matrices
-    for (Eigen::Index col = 0; col < X.cols(); ++col)
-    {
-        for (size_t i = 0; i < train_indexes.size(); ++i)
-            X_train(i, col) = X(train_indexes[i], col);
-        for (size_t i = 0; i < validation_indexes.size(); ++i)
-            X_validation(i, col) = X(validation_indexes[i], col);
-    }
     for (size_t i = 0; i < train_indexes.size(); ++i)
     {
         y_train[i] = y[train_indexes[i]];
@@ -1737,6 +1763,8 @@ void APLRRegressor::initialize(const std::vector<int> &monotonic_constraints)
 
     round_robin_update_of_existing_terms = false;
 
+    if (term_type == "spline")
+        return;
     ridge_penalty_weights.resize(X_train.cols());
     for (Eigen::Index i = 0; i < X_train.cols(); ++i)
     {
@@ -2594,6 +2622,8 @@ void APLRRegressor::consider_interaction(size_t new_term_index, const std::vecto
 void APLRRegressor::create_partners_without_main_effects()
 {
     partners_without_main_effects.clear();
+    if (term_type == "spline")
+        return;
     const size_t max_split_points{8};
     for (auto &pair : interactions_without_main_effects)
         for (size_t predictor : {pair.first, pair.second})
@@ -3188,11 +3218,11 @@ void APLRRegressor::remove_unused_terms()
     terms = std::move(terms_new);
 }
 
-void APLRRegressor::correct_mean_bias()
+void APLRRegressor::correct_mean_bias(const MatrixXd &X)
 {
     if (link_function == "identity" || link_function == "log")
     {
-        VectorXd predictions_train{predict_internal(X_train, false)};
+        VectorXd predictions_train{calculate_training_predictions(X)};
         double mean_y = calculate_weighted_average(y_train, sample_weight_train);
         double mean_pred = calculate_weighted_average(predictions_train, sample_weight_train);
 
@@ -3471,9 +3501,9 @@ MatrixXd APLRRegressor::calculate_local_feature_contribution_internal(const Matr
     return output;
 }
 
-void APLRRegressor::find_min_and_max_training_predictions_or_responses()
+void APLRRegressor::find_min_and_max_training_predictions_or_responses(const MatrixXd &X)
 {
-    VectorXd training_predictions{predict_internal(X_train, false)};
+    VectorXd training_predictions{calculate_training_predictions(X)};
     min_training_prediction_or_response = std::max(training_predictions.minCoeff(), y_train.minCoeff());
     max_training_prediction_or_response = std::min(training_predictions.maxCoeff(), y_train.maxCoeff());
 }
@@ -3509,6 +3539,7 @@ void APLRRegressor::cleanup_after_fit()
     terms.shrink_to_fit();
     X_train.resize(0, 0);
     y_train.resize(0);
+    train_indexes.clear();
     validation_indexes.clear();
     sample_weight_train.resize(0);
     X_validation.resize(0, 0);
@@ -3830,6 +3861,29 @@ MatrixXd APLRRegressor::calculate_terms(const CppDataFrame &X_df, bool cap_predi
 {
     return use_preprocessed_data(X_df, [&](const MatrixXd &X_used)
                                  { return calculate_terms_internal(X_used, cap_predictions_to_minmax_in_training); });
+}
+
+// Uses small parts of the data at a time to save memory
+VectorXd APLRRegressor::calculate_linear_predictor_for_rows(const MatrixXd &X, const std::vector<size_t> &row_indexes, bool cap_terms_to_minmax_in_training)
+{
+    const size_t max_rows{5000};
+    VectorXd output(row_indexes.size());
+    for (size_t first = 0; first < row_indexes.size(); first += max_rows)
+    {
+        MatrixXd part(std::min(max_rows, row_indexes.size() - first), X.cols());
+        for (Eigen::Index col = 0; col < part.cols(); ++col)
+            for (Eigen::Index row = 0; row < part.rows(); ++row)
+                part(row, col) = X(row_indexes[first + row], col);
+        output.segment(first, part.rows()) = calculate_linear_predictor(part, cap_terms_to_minmax_in_training);
+    }
+    return output;
+}
+
+VectorXd APLRRegressor::calculate_training_predictions(const MatrixXd &X)
+{
+    if (X_train.rows() > 0)
+        return predict_internal(X_train, false);
+    return transform_linear_predictor_to_predictions(calculate_linear_predictor_for_rows(X, train_indexes, false), link_function, calculate_custom_transform_linear_predictor_to_predictions_function);
 }
 
 VectorXd APLRRegressor::calculate_linear_predictor(const MatrixXd &X, bool cap_terms_to_minmax_in_training)

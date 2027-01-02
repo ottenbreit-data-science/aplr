@@ -2,19 +2,28 @@
 
 DEVELOPMENT datasets are for choosing between algorithms and default hyperparameters. HOLDOUT datasets
 should only be used for confirming a choice, so that the choice is not overfitted to the benchmark.
+
+There are SMALL and LARGE datasets. At least 100000 training rows are available in the LARGE ones, except that
+balanced samples of the insurance datasets can be smaller. They were divided randomly into development and holdout.
 """
+
+import os
 
 import numpy as np
 import pandas as pd
 from sklearn.datasets import (
     fetch_california_housing,
     fetch_openml,
+    get_data_home,
     load_breast_cancer,
     load_diabetes,
 )
 
 DEVELOPMENT = "development"
 HOLDOUT = "holdout"
+SMALL = "small"
+LARGE = "large"
+SIZES = (SMALL, LARGE)
 REGRESSION = "regression"
 CLASSIFICATION = "classification"
 POISSON = "poisson"  # Regression with log link and Poisson loss
@@ -22,7 +31,7 @@ TWEEDIE = "tweedie"  # Regression with log link and Tweedie loss
 TASKS = (REGRESSION, POISSON, TWEEDIE, CLASSIFICATION)
 
 # name: (task, group, OpenML data id or None if the dataset is available in scikit-learn, columns to drop)
-DATASETS = {
+SMALL_DATASETS = {
     "diabetes": (REGRESSION, DEVELOPMENT, None, []),
     "house_prices": (REGRESSION, DEVELOPMENT, 42165, ["Id"]),
     "airfoil_self_noise": (REGRESSION, DEVELOPMENT, 43919, []),
@@ -74,16 +83,127 @@ DATASETS = {
     "bank_marketing": (CLASSIFICATION, HOLDOUT, 1461, []),
 }
 
+LARGE_DATASETS = {
+    "black_friday": (REGRESSION, DEVELOPMENT, 41540, []),
+    "social_media_buzz": (REGRESSION, DEVELOPMENT, 4549, []),
+    "yolanda": (REGRESSION, DEVELOPMENT, 42705, []),
+    "video_game_fps": (REGRESSION, DEVELOPMENT, 42737, []),
+    "gpu_kernel": (
+        REGRESSION,
+        DEVELOPMENT,
+        42963,
+        ["Run2 (ms)", "Run3 (ms)", "Run4 (ms)"],
+    ),
+    "particulate_matter": (
+        REGRESSION,
+        DEVELOPMENT,
+        42207,
+        ["datetime", "PM.sub.2.5..sub..particulate.matter..Hourly.measured."],
+    ),
+    "personal_income": (REGRESSION, DEVELOPMENT, 43136, []),
+    "station_temperature": (
+        REGRESSION,
+        DEVELOPMENT,
+        48587,
+        ["station_id", "valid_date", "split"],
+    ),
+    "medical_charges": (REGRESSION, HOLDOUT, 44146, []),
+    "taxi_tips": (REGRESSION, HOLDOUT, 42729, []),
+    "departure_delay": (REGRESSION, HOLDOUT, 42721, []),
+    "song_year": (REGRESSION, HOLDOUT, 44027, []),
+    "store_sales": (REGRESSION, HOLDOUT, 45647, []),
+    "tram_delay": (REGRESSION, HOLDOUT, 45045, []),
+    "tree_height": (
+        REGRESSION,
+        HOLDOUT,
+        45081,
+        ["reference_id", "crown_radius_m", "height_outlier", "crown_radius_outlier"],
+    ),
+    "mtpl_frequency_large": (POISSON, DEVELOPMENT, 41214, []),
+    "synthetic_frequency_large": (POISSON, DEVELOPMENT, None, []),
+    "mtpl_frequency_large_holdout": (POISSON, HOLDOUT, 41214, []),
+    "simulated_claims": (POISSON, HOLDOUT, 45106, []),
+    "mtpl_pure_premium_large": (TWEEDIE, DEVELOPMENT, 41214, []),
+    "mtpl_pure_premium_large_holdout": (TWEEDIE, HOLDOUT, 41214, []),
+    "porto_seguro": (CLASSIFICATION, DEVELOPMENT, 42742, []),
+    "ad_click": (CLASSIFICATION, DEVELOPMENT, 45556, []),
+    "klaverjas": (CLASSIFICATION, DEVELOPMENT, 41228, []),
+    "vehicle_loan": (
+        CLASSIFICATION,
+        DEVELOPMENT,
+        46430,
+        ["uniqueid", "date.of.birth", "disbursaldate", "mobileno_avl_flag"],
+    ),
+    "bank_churn": (CLASSIFICATION, DEVELOPMENT, 46362, []),
+    "give_me_credit": (CLASSIFICATION, DEVELOPMENT, 45577, []),
+    "diabetes_indicators": (CLASSIFICATION, DEVELOPMENT, 46598, []),
+    "sky_survey": (
+        CLASSIFICATION,
+        DEVELOPMENT,
+        43652,
+        [
+            "object_id",
+            "spectro_object_id",
+            "obs_run_number",
+            "rerun_number",
+            "field_number",
+            "plate_id",
+            "observation_date",
+            "fiber_id",
+        ],
+    ),
+    "police_incidents": (CLASSIFICATION, DEVELOPMENT, 42344, []),
+    "forest_cover": (CLASSIFICATION, HOLDOUT, 44121, []),
+    "higgs": (CLASSIFICATION, HOLDOUT, 42769, []),
+    "census_income": (CLASSIFICATION, HOLDOUT, 42750, []),
+    "bank_account_fraud": (CLASSIFICATION, HOLDOUT, 46646, ["device_fraud_count"]),
+    "home_credit": (CLASSIFICATION, HOLDOUT, 45071, ["FLAG_DOCUMENT_2"]),
+    "telco_churn": (
+        CLASSIFICATION,
+        HOLDOUT,
+        44228,
+        ["CETEL_NUMBER", "CNI_CUSTOMER"],
+    ),
+    "particle_jets": (CLASSIFICATION, HOLDOUT, 42468, []),
+    "rain_tomorrow": (CLASSIFICATION, HOLDOUT, 46315, ["Date"]),
+    "skin_segmentation": (CLASSIFICATION, HOLDOUT, 1502, []),
+    "loan_interest": (CLASSIFICATION, HOLDOUT, 46456, ["Loan_ID"]),
+}
+
+DATASETS = {**SMALL_DATASETS, **LARGE_DATASETS}
+
+# Responses of datasets that have no default response on OpenML
+RESPONSES = {
+    "gpu_kernel": "Run1 (ms)",
+    "personal_income": "PINCP",
+    "rain_tomorrow": "RainTomorrow",
+    "sky_survey": "class",
+}
+
+DEFAULT_MAX_TRAIN_ROWS = {SMALL: 20000, LARGE: 100000}
+MAX_ROWS = 200000  # A random sample is used for larger datasets that are not insurance datasets
+MAX_CATEGORIES = 20  # Less common categories are merged in the large datasets
+
 
 def get_task(name):
     return DATASETS[name][0]
 
 
-def select_datasets(tasks, groups):
+def is_large_dataset(name):
+    return name in LARGE_DATASETS
+
+
+def get_default_max_train_rows(name):
+    return DEFAULT_MAX_TRAIN_ROWS[LARGE if is_large_dataset(name) else SMALL]
+
+
+def select_datasets(tasks, groups, sizes=(SMALL,)):
     return [
         name
         for name, (task, group, _, _) in DATASETS.items()
-        if task in tasks and group in groups
+        if task in tasks
+        and group in groups
+        and (LARGE if is_large_dataset(name) else SMALL) in sizes
     ]
 
 
@@ -96,7 +216,7 @@ def get_fit_parameters(name):
 
 def is_rare_event_dataset(name):
     """Claims are so rare that many rows are needed in order to learn anything"""
-    return name.startswith(("mtpl", "synthetic"))
+    return name.startswith(("mtpl", "synthetic", "simulated"))
 
 
 def _load_motor_insurance(data_id, group, is_pure_premium, data_home):
@@ -116,9 +236,8 @@ def _load_motor_insurance(data_id, group, is_pure_premium, data_home):
     return X.reset_index(drop=True), response, exposure
 
 
-def _create_synthetic_insurance(is_pure_premium):
+def _create_synthetic_insurance(is_pure_premium, rows=60000):
     generator = np.random.default_rng(0)
-    rows = 60000
     X = pd.DataFrame(
         {
             "age": generator.integers(18, 90, rows),
@@ -151,6 +270,36 @@ def _create_synthetic_insurance(is_pure_premium):
     return X, claims / exposure, exposure
 
 
+def _load_large_dataset(name, data_home):
+    """The prepared data is stored in the scikit-learn cache folder, because reading the original files is slow"""
+    folder = os.path.join(get_data_home(data_home), "aplr_large_datasets")
+    path = os.path.join(folder, f"{name}.pkl")
+    if os.path.exists(path):
+        return pd.read_pickle(path)
+    task, _, data_id, columns_to_drop = LARGE_DATASETS[name]
+    data = fetch_openml(data_id=data_id, data_home=data_home, as_frame=True)
+    response = RESPONSES.get(name) or data.target.name
+    frame = data.frame.dropna(subset=[response])
+    if len(frame) > MAX_ROWS and not is_rare_event_dataset(name):
+        frame = frame.sample(MAX_ROWS, random_state=0)
+    y = frame[response].astype(str)
+    if task == CLASSIFICATION:
+        y = np.asarray(y, dtype=object)
+    else:
+        y = y.astype(np.float64).to_numpy()
+    X = frame.drop(columns=[response, *columns_to_drop], errors="ignore")
+    X = _prepare_predictors(X.reset_index(drop=True))
+    for column in X.select_dtypes(exclude="number"):
+        common = X[column].value_counts().index[:MAX_CATEGORIES]
+        X[column] = X[column].where(X[column].isin(common), "other")
+    sample_weight = np.ones(len(X)) if is_rare_event_dataset(name) else None
+    os.makedirs(folder, exist_ok=True)
+    temporary_path = f"{path}.{os.getpid()}"
+    pd.to_pickle((X, y, sample_weight), temporary_path)
+    os.replace(temporary_path, path)
+    return X, y, sample_weight
+
+
 def load_dataset(name, data_home=None):
     """Returns predictors as a DataFrame, the response as strings for classification and floats otherwise, and
     sample weights (None if there are none)."""
@@ -162,7 +311,10 @@ def load_dataset(name, data_home=None):
         )
         return _prepare_predictors(X), y, sample_weight
     if name.startswith("synthetic"):
-        return _create_synthetic_insurance(task == TWEEDIE)
+        rows = 600000 if is_large_dataset(name) else 60000
+        return _create_synthetic_insurance(task == TWEEDIE, rows)
+    if is_large_dataset(name):
+        return _load_large_dataset(name, data_home)
     if name == "diabetes":
         data = load_diabetes(as_frame=True)
     elif name == "california_housing":

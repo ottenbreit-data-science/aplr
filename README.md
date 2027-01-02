@@ -5,8 +5,8 @@
 APLR allows you to build predictive and interpretable regression or classification machine learning models in Python, using the Automatic Piecewise Linear Regression (APLR) methodology developed by Mathias von Ottenbreit. APLR often rivals tree-based methods in predictive accuracy, while offering smoother, more interpretable predictions.
 
 Models can consist of two types of terms, chosen with the `term_type` parameter:
-- **Piecewise linear terms** (`"aplr"`, the default), as in the published article.
-- **Splines** (`"spline"`), which give smooth effects and usually far fewer terms. How smooth they are depends mostly on `spline_degrees_of_freedom` and `interaction_degrees_of_freedom`. Try lower values if the effects are too wiggly.
+- **Splines** (`"spline"`, the default), which give smooth effects and usually far fewer terms. How smooth they are depends mostly on `spline_degrees_of_freedom`, which is chosen automatically by default. Try a lower value, for example 2, if the effects are too wiggly. If interactions are too important compared to main effects, try a lower `interaction_degrees_of_freedom_multiplier` or a higher `penalty_for_interactions`.
+- **Piecewise linear terms** (`"aplr"`), as in the published article. These were the default before version 11.0.0.
 
 Which type predicts best depends on the data. `APLRTuner` tries both by default.
 

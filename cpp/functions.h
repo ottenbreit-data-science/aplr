@@ -739,3 +739,43 @@ double calculate_quantile(const VectorXd &vector, double quantile, const VectorX
     double fraction = (quantile - q_lower) / (q_upper - q_lower);
     return val_lower + fraction * (val_upper - val_lower);
 }
+
+// Kish's effective number of observations
+double calculate_effective_count(double sum_of_weights, double sum_of_squared_weights)
+{
+    return sum_of_squared_weights > 0.0 ? sum_of_weights * sum_of_weights / sum_of_squared_weights : 0.0;
+}
+
+// The effective number of observations that do not have the most common response value. Measures how much information there is in the response,
+// for example the number of claims when most observations do not have claims. Equals a count if the observations are weighted equally.
+double calculate_effective_observations(const VectorXd &y, const VectorXd &sample_weight, const MatrixXi &cv_observations)
+{
+    const bool some_observations_may_be_unused{cv_observations.cols() > 0 && cv_observations.rows() == y.rows()};
+    std::vector<std::pair<double, double>> observations; // Response and weight
+    observations.reserve(y.rows());
+    for (Eigen::Index i = 0; i < y.rows(); ++i)
+    {
+        if (some_observations_may_be_unused && (cv_observations.row(i).array() == 0).all())
+            continue;
+        observations.emplace_back(y[i], sample_weight.rows() == y.rows() ? sample_weight[i] : 1.0);
+    }
+    std::sort(observations.begin(), observations.end());
+
+    std::pair<double, double> most_common{0.0, 0.0}; // Sum of weights and sum of squared weights
+    std::pair<double, double> others{0.0, 0.0};
+    for (size_t i = 0; i < observations.size();)
+    {
+        std::pair<double, double> current{0.0, 0.0};
+        const double value{observations[i].first};
+        for (; i < observations.size() && observations[i].first == value; ++i)
+        {
+            current.first += observations[i].second;
+            current.second += observations[i].second * observations[i].second;
+        }
+        if (calculate_effective_count(current.first, current.second) > calculate_effective_count(most_common.first, most_common.second))
+            std::swap(current, most_common);
+        others.first += current.first;
+        others.second += current.second;
+    }
+    return calculate_effective_count(others.first, others.second);
+}

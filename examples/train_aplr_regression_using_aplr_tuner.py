@@ -30,17 +30,11 @@ predicted = "predicted"
 # Training model
 loss_function = "mse"
 link_function = "identity"
-parameters = {
+common_parameters = {
     "m": [10000],
     "v": [0.5],
     "max_interaction_level": [1],
     "penalty_for_interactions": [0.0, 0.5, 1.0],
-    "min_observations_in_split": [0.3, 0.4, 0.5],
-    "ridge_penalty": [0, 0.0001],
-    "term_type": [
-        "aplr",
-        "spline",
-    ],  # Piecewise linear terms or splines. The best one depends on the data.
     "loss_function": [loss_function],
     "link_function": [link_function],
     "validation_tuning_metric": ["mse"],
@@ -48,6 +42,21 @@ parameters = {
     "random_state": [random_state],
     "verbosity": [2],
 }
+# Piecewise linear terms ("aplr") or splines ("spline", the default). The best one depends on the data, and they have different parameters to tune.
+parameters = [
+    {
+        **common_parameters,
+        "term_type": ["aplr"],
+        "min_observations_in_split": [0.3, 0.4, 0.5],
+        "ridge_penalty": [0, 0.0001],
+    },
+    {
+        **common_parameters,
+        "term_type": ["spline"],
+        "spline_degrees_of_freedom": [3.0, 4.0, 6.0],
+        "interaction_degrees_of_freedom_multiplier": [1.0, 2.0],  # Higher values usually make interactions more important
+    },
+]
 aplr_tuner = APLRTuner(
     parameters=parameters,
     is_regressor=True,

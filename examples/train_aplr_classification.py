@@ -29,16 +29,22 @@ predicted = "predicted"
 # Training model
 cv_results = pd.DataFrame()
 best_validation_result = np.inf
+# Piecewise linear terms ("aplr") or splines ("spline", the default). The best one depends on the data, and they have different parameters to tune.
 param_grid = ParameterGrid(
-    {
-        "penalty_for_interactions": [0.0, 0.5, 1.0],
-        "min_observations_in_split": [0.3, 0.4, 0.5],
-        "ridge_penalty": [0, 0.0001],
-        "term_type": [
-            "aplr",
-            "spline",
-        ],  # Piecewise linear terms or splines. The best one depends on the data.
-    }
+    [
+        {
+            "term_type": ["aplr"],
+            "penalty_for_interactions": [0.0, 0.5, 1.0],
+            "min_observations_in_split": [0.3, 0.4, 0.5],
+            "ridge_penalty": [0, 0.0001],
+        },
+        {
+            "term_type": ["spline"],
+            "spline_degrees_of_freedom": [3.0, 4.0, 6.0],
+            "penalty_for_interactions": [0.0, 0.5, 1.0],
+            "interaction_degrees_of_freedom_multiplier": [1.0, 2.0],  # Higher values usually make interactions more important
+        },
+    ]
 )
 best_model: APLRClassifier = None
 for params in param_grid:

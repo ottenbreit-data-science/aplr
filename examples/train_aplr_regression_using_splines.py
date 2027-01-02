@@ -29,8 +29,8 @@ predicted = "predicted"
 # decides how flexible the effects become and is tuned automatically.
 model = APLRRegressor(
     term_type="spline",
-    spline_degrees_of_freedom=3.0,  # For main effects. Lower values, for example 2.0, give smoother effects. Should be adjusted or tuned.
-    interaction_degrees_of_freedom=6.0,  # For interactions. Lower values, for example 4.0, give smoother effects. Should be adjusted or tuned.
+    spline_degrees_of_freedom=0.0,  # 0 means automatic. Lower values than those used, for example 2.0, give smoother effects. Should be tuned.
+    interaction_degrees_of_freedom_multiplier=2.0,  # Higher values usually make interactions more important compared to main effects. Should be tuned.
     penalty_for_interactions=0.5,  # Should be tuned
     max_terms=0,  # A low value above 0, for example 10, gives a simpler model. Each spline counts as one term.
     random_state=random_state,
@@ -38,6 +38,10 @@ model = APLRRegressor(
 )
 model.fit(data_train[predictors], data_train[response].values)
 print("Done training. Cross-validation error:", model.get_cv_error())
+print(
+    "Degrees of freedom used for main effects and interactions:",
+    model.get_degrees_of_freedom_used(),
+)
 
 # Saving model
 joblib.dump(model, "spline_model.gz", compress=9)

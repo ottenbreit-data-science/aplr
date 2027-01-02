@@ -1270,7 +1270,7 @@ class Tests
             return interactions;
         };
         check("splines are not used by default", APLRRegressor().term_type == "aplr" && APLRClassifier().term_type == "aplr");
-        check("default degrees of freedom", APLRRegressor().spline_degrees_of_freedom == 3.0 && APLRRegressor().interaction_degrees_of_freedom == 6.0 && APLRClassifier().spline_degrees_of_freedom == 3.0 && APLRClassifier().interaction_degrees_of_freedom == 6.0);
+        check("default degrees of freedom", APLRRegressor().spline_degrees_of_freedom == 0.0 && APLRRegressor().interaction_degrees_of_freedom_multiplier == 2.0 && APLRClassifier().spline_degrees_of_freedom == 0.0 && APLRClassifier().interaction_degrees_of_freedom_multiplier == 2.0 && APLRRegressor().interaction_degrees_of_freedom == 0.0 && APLRClassifier().interaction_degrees_of_freedom == 0.0);
 
         APLRRegressor model{spline_regressor()};
         fit(model);
@@ -1369,8 +1369,14 @@ class Tests
              { m.interaction_knots = 1; }},
             {"spline_degrees_of_freedom", [](APLRRegressor &m)
              { m.spline_degrees_of_freedom = 0.9; }},
+            {"negative spline_degrees_of_freedom", [](APLRRegressor &m)
+             { m.spline_degrees_of_freedom = -1.0; }},
+            {"interaction_degrees_of_freedom_multiplier", [](APLRRegressor &m)
+             { m.interaction_degrees_of_freedom_multiplier = std::numeric_limits<double>::quiet_NaN(); }},
             {"interaction_degrees_of_freedom", [](APLRRegressor &m)
-             { m.interaction_degrees_of_freedom = std::numeric_limits<double>::quiet_NaN(); }}};
+             { m.interaction_degrees_of_freedom = 0.5; }},
+            {"zero interaction_degrees_of_freedom_multiplier", [](APLRRegressor &m)
+             { m.interaction_degrees_of_freedom_multiplier = 0.0; }}};
         for (auto &parameter : invalid)
             check("invalid " + parameter.first + " is rejected", throws([&]
                                                                         {
@@ -1379,6 +1385,77 @@ class Tests
                 fit(invalid_model); }));
         check("prioritized predictors are rejected for splines", throws([&]
                                                                         { spline_regressor().fit(fixture.x, fixture.response, VectorXd(0), {}, fixture.folds, {0}); }));
+    }
+
+    void automatic_degrees_of_freedom()
+    {
+        const MatrixXi no_folds(0, 0);
+        VectorXd y(6);
+        y << 2.0, 0.0, 1.0, 0.0, 3.0, 0.0;
+        check("effective observations without weights", calculate_effective_observations(y, VectorXd(0), no_folds) == 3.0);
+        check("effective observations with equal weights", is_approximately_equal(calculate_effective_observations(y, VectorXd::Constant(6, 0.1), no_folds), 3.0));
+        check("effective observations with a constant response", calculate_effective_observations(VectorXd::Constant(6, 1.0), VectorXd(0), no_folds) == 0.0);
+        VectorXd weights(6);
+        weights << 1.0, 1.0, 2.0, 1.0, 3.0, 1.0;
+        check("effective observations with weights", is_approximately_equal(calculate_effective_observations(y, weights, no_folds), 36.0 / 14.0));
+        check("effective observations do not depend on the scale of the weights", is_approximately_equal(calculate_effective_observations(y, 7.0 * weights, no_folds), 36.0 / 14.0));
+        weights << 1.0, 0.0, 1.0, 0.0, 0.0, 1.0;
+        check("observations without weight are not counted", is_approximately_equal(calculate_effective_observations(y, weights, no_folds), 2.0));
+        MatrixXi unused_rows{MatrixXi::Constant(6, 2, 1)};
+        unused_rows.row(0).setZero();
+        unused_rows(2, 0) = 0;
+        check("observations that are not used in any fold are not counted", calculate_effective_observations(y, VectorXd(0), unused_rows) == 2.0);
+
+        check("automatic degrees of freedom", calculate_automatic_spline_degrees_of_freedom(299.9) == 3.0 && calculate_automatic_spline_degrees_of_freedom(300.0) == 4.0 && calculate_automatic_spline_degrees_of_freedom(1499.9) == 4.0 && calculate_automatic_spline_degrees_of_freedom(1500.0) == 6.0);
+
+        const SplineFixture fixture{make_spline_fixture()};
+        auto fit = [&](double spline_degrees_of_freedom, double interaction_degrees_of_freedom_multiplier, const std::string &term_type = "spline")
+        {
+            APLRRegressor model{spline_regressor()};
+            model.term_type = term_type;
+            model.spline_degrees_of_freedom = spline_degrees_of_freedom;
+            model.interaction_degrees_of_freedom_multiplier = interaction_degrees_of_freedom_multiplier;
+            model.fit(fixture.x, fixture.response, VectorXd(0), {}, fixture.folds);
+            return model;
+        };
+        APLRRegressor automatic{fit(0.0, 2.0)};
+        check("automatic degrees of freedom are used", automatic.spline_degrees_of_freedom_used == 4.0 && automatic.interaction_degrees_of_freedom_used == 8.0);
+        check("the parameters are not changed by training", automatic.spline_degrees_of_freedom == 0.0 && automatic.interaction_degrees_of_freedom_multiplier == 2.0);
+        check("automatic degrees of freedom give the same model as specifying them", approximately_equal_matrix(automatic.predict(fixture.x), fit(4.0, 2.0).predict(fixture.x), 0.0));
+        const APLRRegressor specified{fit(5.0, 1.5)};
+        check("interactions follow the degrees of freedom of main effects", specified.spline_degrees_of_freedom_used == 5.0 && specified.interaction_degrees_of_freedom_used == 7.5);
+        APLRRegressor both{spline_regressor()};
+        both.spline_degrees_of_freedom = 4.0;
+        both.interaction_degrees_of_freedom = 8.0;
+        both.interaction_degrees_of_freedom_multiplier = 5.0;
+        both.fit(fixture.x, fixture.response, VectorXd(0), {}, fixture.folds);
+        check("the multiplier is not used when the degrees of freedom of interactions are specified", both.interaction_degrees_of_freedom_used == 8.0 && approximately_equal_matrix(both.predict(fixture.x), automatic.predict(fixture.x), 0.0));
+        check("interactions have at least one degree of freedom", fit(2.0, 0.1).interaction_degrees_of_freedom_used == 1.0);
+        const APLRRegressor copy{automatic};
+        check("used degrees of freedom are copied", copy.spline_degrees_of_freedom_used == 4.0 && copy.interaction_degrees_of_freedom_used == 8.0);
+        check("no degrees of freedom without splines", std::isnan(fit(0.0, 2.0, "aplr").spline_degrees_of_freedom_used));
+
+        // All logit models get the same, although the categories have different sizes
+        const size_t rows{700}; // The smallest category alone would give fewer degrees of freedom
+        MatrixXd x(rows, 1);
+        std::vector<std::string> labels(rows);
+        for (size_t i = 0; i < rows; ++i)
+        {
+            x(i, 0) = static_cast<double>(i * 7919 % rows) / rows;
+            labels[i] = i % 15 == 0 ? "c" : (i % 2 == 0 ? "a" : "b");
+        }
+        APLRClassifier classifier;
+        classifier.term_type = "spline";
+        classifier.m = 2;
+        classifier.n_jobs = 1;
+        classifier.fit(x, labels);
+        bool all_are_equal{true};
+        for (const std::string &category : {"a", "b", "c"})
+        {
+            const APLRRegressor logit_model{classifier.get_logit_model(category)};
+            all_are_equal = all_are_equal && logit_model.spline_degrees_of_freedom_used == 4.0 && logit_model.interaction_degrees_of_freedom_used == 8.0;
+        }
+        check("all logit models have the same automatic degrees of freedom", all_are_equal);
     }
 
     void spline_classification()
@@ -1660,6 +1737,8 @@ public:
              { spline_regression(); });
         test("spline options", [this]
              { spline_options(); });
+        test("automatic degrees of freedom", [this]
+             { automatic_degrees_of_freedom(); });
         test("spline classification", [this]
              { spline_classification(); });
         test("interactions without main effects", [this]

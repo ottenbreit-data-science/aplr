@@ -1,6 +1,6 @@
 # APLRClassifier
 
-## class aplr.APLRClassifier(m:int = 10000, v:float = 0.5, random_state:int = 0, n_jobs:int = 0, cv_folds:int = 5, bins:int = 300, verbosity:int = 0, max_interaction_level:int = 1, max_interactions:int = 100000, min_observations_in_split:float = 0.3, ineligible_boosting_steps_added:int = 15, max_eligible_terms:int = 7, boosting_steps_before_interactions_are_allowed: int = 0, monotonic_constraints_ignore_interactions: bool = False, early_stopping_rounds: int = 200, num_first_steps_with_linear_effects_only: int = 0, penalty_for_non_linearity: float = 0.0, penalty_for_interactions: float = 0.5, max_terms: int = 0, ridge_penalty: float = 0.0001, preprocess:bool = True, validation_ratio:float = np.nan, time_limit:float = np.nan, term_type:str = "aplr", interaction_knots:int = 10, spline_degrees_of_freedom:float = 3.0, interaction_degrees_of_freedom:float = 6.0)
+## class aplr.APLRClassifier(m:int = 10000, v:float = 0.5, random_state:int = 0, n_jobs:int = 0, cv_folds:int = 5, bins:int = 300, verbosity:int = 0, max_interaction_level:int = 1, max_interactions:int = 100000, min_observations_in_split:float = 0.3, ineligible_boosting_steps_added:int = 15, max_eligible_terms:int = 7, boosting_steps_before_interactions_are_allowed: int = 0, monotonic_constraints_ignore_interactions: bool = False, early_stopping_rounds: int = 200, num_first_steps_with_linear_effects_only: int = 0, penalty_for_non_linearity: float = 0.0, penalty_for_interactions: float = 0.5, max_terms: int = 0, ridge_penalty: float = 0.0001, preprocess:bool = True, validation_ratio:float = np.nan, time_limit:float = np.nan, term_type:str = "spline", interaction_knots:int = 10, spline_degrees_of_freedom:float = 0.0, interaction_degrees_of_freedom:float = 0.0, interaction_degrees_of_freedom_multiplier:float = 2.0)
 
 ### Constructor parameters
 
@@ -32,7 +32,7 @@ Specifies the maximum allowed depth of interaction terms. ***0*** means that int
 The maximum number of interactions allowed in each underlying model. A lower value may be used to reduce computational time or to increase interpretability. A float is interpreted as a share of the number of columns in ***X***. For example, 0.5 allows up to 10 interactions if there are 20 columns.
 
 #### min_observations_in_split (default = 0.3)
-The minimum effective number of observations that a term in the model must rely on as well as the minimum number of boundary value observations where there cannot be splits. Values below 1.0 are interpreted as a power of the total number of training observations. For example, with 10,000 training observations, a value of `0.5` results in a minimum of `ceil(10000**0.5) = 100` observations. This hyperparameter should be tuned. Larger values are more appropriate for larger datasets. Larger values result in more robust models (lower variance), potentially at the expense of increased bias.
+The minimum effective number of observations that a term in the model must rely on as well as the minimum number of boundary value observations where there cannot be splits. Values below 1.0 are interpreted as a power of the total number of training observations. For example, with 10,000 training observations, a value of `0.5` results in a minimum of `ceil(10000**0.5) = 100` observations. This hyperparameter should be tuned. Larger values are more appropriate for larger datasets. Larger values result in more robust models (lower variance), potentially at the expense of increased bias. If ***term_type*** is "spline", then this parameter only affects predictors with two values, which must have at least this many observations with each value, and interactions between two such predictors. It is then rarely worth tuning.
 
 #### ineligible_boosting_steps_added (default = 15)
 Controls how many boosting steps a term that becomes ineligible has to remain ineligible. The default value works well according to empirical results. This hyperparameter is intended for reducing computational costs.
@@ -62,7 +62,7 @@ Specifies a penalty in the range [0.0, 1.0] on interaction terms. Increasing thi
 Restricts the maximum number of terms in any of the underlying models trained to ***max_terms***. The default value of 0 means no limit. After the limit is reached, the remaining boosting steps are used to further update the coefficients of already included terms. An optional tuning objective could be to find the lowest positive value of ***max_terms*** that does not increase the prediction error significantly. Low positive values can speed up the training process significantly. Setting a limit with ***max_terms*** may require a higher learning rate for best results.
 
 #### ridge_penalty (default = 0.0001)
-Specifies the (weighted) ridge penalty applied to the model. Positive values can smooth model effects and help mitigate boundary problems, such as regression coefficients with excessively high magnitudes near the boundaries. To find the optimal value, consider using a grid search or similar. Negative values are treated as zero.
+Specifies the (weighted) ridge penalty applied to the model. Positive values can smooth model effects and help mitigate boundary problems, such as regression coefficients with excessively high magnitudes near the boundaries. To find the optimal value, consider using a grid search or similar. Negative values are treated as zero. This parameter only has an effect if ***term_type*** is "aplr".
 
 #### preprocess (default = True)
 Controls whether automatic data preprocessing is enabled. If `True`, the model will automatically handle missing values (imputation) and one-hot encode categorical features for `pandas.DataFrame` inputs. If `False`, no preprocessing is performed, and the input `X` must be a purely numeric `numpy.ndarray` or `pandas.DataFrame`. This provides more control for users who prefer to manage their own preprocessing pipelines and can result in performance gains and a lower memory footprint.
@@ -73,14 +73,14 @@ The ratio of training observations used for validation. Must be strictly between
 #### time_limit (default = NaN)
 An optional wall-clock budget for ***fit()*** in seconds. When it is set, the budget is split evenly across the cross validation folds (and, for ***APLRClassifier***, across the one-vs-rest logit models), with time left over from a fold or model that finishes early passed on to the ones still to be fitted. Boosting for a fold stops after the boosting step that exhausts its share, and the boosting steps completed up to that point are used to select the model as usual. At least one boosting step is always executed. Preprocessing and prediction are not counted. NaN disables the budget and negative values raise an error.
 
-#### term_type (default = "aplr")
+#### term_type (default = "spline")
 The kind of terms in the model.
-- ***"aplr"***: Linear and piecewise linear terms, and interactions between these.
 - ***"spline"***: Smooth effects. Main effects are smoothing splines, and interactions are tensor product splines of two predictors. Each boosting step fits splines with few degrees of freedom to the working residuals and adds a part of the best one to the model. The number of boosting steps, which is determined by early stopping, therefore decides how flexible the effects become. The model has one term for each predictor or pair of predictors that is used, for example ***spline(age)*** or ***tensor_spline(age, weight)***, with a coefficient of 1. Predictors with only two values have an ordinary regression coefficient. For the exact formula of each spline, use ***get_spline_formulas*** on the output from ***get_logit_model***. It is described in the [API reference for regression](https://github.com/ottenbreit-data-science/aplr/blob/main/API_REFERENCE_FOR_REGRESSION.md).
+- ***"aplr"***: Linear and piecewise linear terms, and interactions between these. This was the default before version 11.0.0.
 
-Splines give much fewer terms and are often easier to interpret when effects are smooth. Which one that predicts best depends on the data, so consider letting ***APLRTuner*** choose. Its default parameter grid includes both.
+Splines give effects without kinks, and usually fewer main effects and interactions, with only one term for each. However, the effects often change direction more times than with "aplr", especially on large datasets. Compare the shapes, for example with ***plot_affiliation_shape***. Which one predicts best depends on the data, so consider letting ***APLRTuner*** choose. Its default parameter grid includes both.
 
-How smooth the splines are depends mostly on ***spline_degrees_of_freedom*** and ***interaction_degrees_of_freedom***, which are worth adjusting.
+How smooth the splines are depends mostly on ***spline_degrees_of_freedom***, which is chosen automatically by default but is worth tuning. How important interactions are compared to main effects depends mostly on ***penalty_for_interactions*** and ***interaction_degrees_of_freedom_multiplier***.
 
 The following is different when ***term_type*** is "spline":
 - ***prioritized_predictors_indexes*** cannot be used.
@@ -88,22 +88,41 @@ The following is different when ***term_type*** is "spline":
 - ***max_terms*** counts each spline as one term. During training, a linear effect and a spline for the same predictor count as two.
 - ***penalty_for_non_linearity*** makes linear effects compete with splines. If a predictor gets both, then the linear effect is included in the spline, except when the predictor has long tails and therefore is transformed. The model then has a term for each. This also applies to ***num_first_steps_with_linear_effects_only***. All interactions, except between predictors with two values, are regarded as non-linear.
 - ***ridge_penalty*** is not used.
+- ***min_observations_in_split*** only affects predictors with two values.
 
 #### interaction_knots (default = 10)
 The maximum number of knots for each predictor in interactions when ***term_type*** is "spline". Must be at least 2. Higher values allow more detailed interactions but increase training time.
 
-#### spline_degrees_of_freedom (default = 3.0)
-The degrees of freedom, not including the intercept, of the splines that are fitted to main effects in each boosting step when ***term_type*** is "spline". Must be at least 1.0. The effects in the model can become more flexible than this, because each effect can be updated in many boosting steps.
+#### spline_degrees_of_freedom (default = 0.0)
+The degrees of freedom, not including the intercept, of the splines that are fitted to main effects in each boosting step when ***term_type*** is "spline". Must be at least 1.0, or 0. The effects in the model can become more flexible than this, because each effect can be updated in many boosting steps.
 
-This parameter and ***interaction_degrees_of_freedom*** are the most important settings for how smooth the effects are. Plot the effects, for example with ***plot_affiliation_shape*** on the output from ***get_logit_model***, and adjust these parameters if the effects are too wiggly or too simple:
-- **Lower values**, for example 2.0 for main effects and 4.0 for interactions, give smoother effects. This often also predicts better on small datasets or when there is much noise, but can predict clearly worse on large datasets with complex effects.
-- **Higher values**, for example 12.0 for interactions, can predict better on large datasets with complex effects, but give more wiggly effects.
+0 means that the value is chosen automatically, based on the effective number of observations that do not have the most common response value in the data given to ***fit***:
+
+| Effective number of observations | spline_degrees_of_freedom |
+|---|---|
+| Below 300 | 3.0 |
+| From 300 to below 1500 | 4.0 |
+| 1500 or more | 6.0 |
+
+With unbalanced categories, the observations in the largest category are therefore not counted. If the observations have weights, then the effective number is the squared sum of the weights divided by the sum of the squared weights, which is lower when the weights differ. Observations that are not used in any fold, because they only have zeros in ***cv_observations***, are not counted. Use ***get_degrees_of_freedom_used*** on the output from ***get_logit_model*** to see the values that were used.
+
+This is the most important setting for how smooth the effects are. It also affects interactions, unless ***interaction_degrees_of_freedom*** is specified. Plot the effects, for example with ***plot_affiliation_shape*** on the output from ***get_logit_model***, and adjust this parameter if the effects are too wiggly or too simple:
+- **Lower values**, for example 2.0, give smoother effects. This often also predicts better on small datasets or when there is much noise, but can predict clearly worse on large datasets with complex effects.
+- **Higher values**, for example 6.0, can predict better on large datasets with complex effects, but give more wiggly effects.
+- For the best predictions, train models with 3.0, 4.0 and 6.0, and choose the one with the lowest cross-validation error. ***APLRTuner*** does this by default, in combination with different values of ***penalty_for_interactions*** and ***interaction_degrees_of_freedom_multiplier***.
 - Low values require more boosting steps. Increase ***m*** if the output from ***get_optimal_m*** for a model from ***get_logit_model*** is close to ***m***.
 
-#### interaction_degrees_of_freedom (default = 6.0)
-As ***spline_degrees_of_freedom***, but for interactions. Values of 3.0 or lower give interactions without curvature, where the effect of each predictor is linear (after transforming predictors with long tails) with a slope that depends on the other predictor.
+#### interaction_degrees_of_freedom (default = 0.0)
+As ***spline_degrees_of_freedom***, but for interactions. Must be at least 1.0, or 0. 0 means that ***interaction_degrees_of_freedom_multiplier*** decides the value, which is then relative to main effects. Values from 1.0 to 3.0 give interactions without curvature, where the effect of each predictor is linear (after transforming predictors with long tails) with a slope that depends on the other predictor.
 
-The values for main effects and interactions are not directly comparable, because the degrees of freedom of an interaction are shared by two predictors. An interaction is approximately as smooth along each predictor as a main effect when ***interaction_degrees_of_freedom*** is (***spline_degrees_of_freedom*** + 1)² - 1, for example 8.0 when ***spline_degrees_of_freedom*** is 2.0. A high value compared to ***spline_degrees_of_freedom*** often makes the model rely more on interactions and less on main effects.
+The values for main effects and interactions are not directly comparable, because the degrees of freedom of an interaction are shared by two predictors. An interaction is approximately as smooth along each predictor as a main effect when ***interaction_degrees_of_freedom*** is (***spline_degrees_of_freedom*** + 1)² - 1, for example 8.0 when ***spline_degrees_of_freedom*** is 2.0. A high value compared to ***spline_degrees_of_freedom*** usually makes the model rely more on interactions and less on main effects.
+
+#### interaction_degrees_of_freedom_multiplier (default = 2.0)
+Decides how important interactions are compared to main effects. A higher value usually makes the model rely more on interactions, and a lower value makes it rely more on main effects, which are easier to interpret. Increase ***penalty_for_interactions*** as well if interactions are still too important.
+
+The value is the degrees of freedom of interactions relative to main effects. It is used when ***term_type*** is "spline" and ***interaction_degrees_of_freedom*** is 0. Must be greater than 0. For example, if main effects have 6.0 degrees of freedom, then interactions have 12.0 with the default multiplier. This also applies when ***spline_degrees_of_freedom*** is chosen automatically. The result is never lower than 1.0. This parameter has no effect if ***interaction_degrees_of_freedom*** is specified.
+
+With the multiplier, main effects and interactions can be tuned in an ordinary grid, for example with 3.0, 4.0 and 6.0 for ***spline_degrees_of_freedom*** and 1.0 and 2.0 for the multiplier. If interpretation matters, then also compare the importance of the terms, for example with ***get_term_importance***, and not only the cross-validation errors.
 
 ## Method: fit(X:Union[pd.DataFrame, FloatMatrix], y:Union[FloatVector, List[str]], sample_weight:FloatVector = np.empty(0), X_names:List[str] = [], cv_observations:IntMatrix = np.empty([0, 0]), prioritized_predictors_indexes:List[int] = [], monotonic_constraints:List[int] = [], interaction_constraints:List[List[int]] = [], predictor_learning_rates:List[float] = [], predictor_penalties_for_non_linearity:List[float] = [], predictor_penalties_for_interactions:List[float] = [], predictor_min_observations_in_split: List[float] = [], interactions_without_main_effects: List[List[int]] = [])
 
@@ -126,7 +145,7 @@ An optional list of strings containing names for each predictor in ***X***. Nami
 An optional integer matrix specifying how each training observation is used in cross validation. If this is specified then ***cv_folds*** and ***validation_ratio*** are not used. Specifying ***cv_observations*** may be useful for example when modelling time series data (you can place more recent observations in the holdout folds). ***cv_observations*** must contain a column for each desired fold combination. For a given column, row values equalling 1 specify that these rows will be used for training, while row values equalling -1 specify that these rows will be used for validation. Row values equalling 0 will not be used.
 
 #### prioritized_predictors_indexes
-An optional list of integers specifying the indexes of predictors (columns) in ***X*** that should be prioritized. Terms of the prioritized predictors will enter the model as long as they reduce the training error and do not contain too few effective observations. They will also be updated more often.
+An optional list of integers specifying the indexes of predictors (columns) in ***X*** that should be prioritized. Terms of the prioritized predictors will enter the model as long as they reduce the training error and do not contain too few effective observations. They will also be updated more often. Requires that ***term_type*** is "aplr", which is not the default.
 
 #### monotonic_constraints
 An optional list of integers specifying monotonic constraints on model terms. For example, if there are three predictors in ***X***, then monotonic_constraints = [1,0,-1] means that 1) all terms using the first predictor in ***X*** as a main effect must have positive regression coefficients, 2) there are no monotonic constraints on terms using the second predictor in ***X***, and 3) all terms using the third predictor in ***X*** as a main effect must have negative regression coefficients. In the above example, if ***monotonic_constraints_ignore_interactions*** is ***False*** (default) then the first and the third predictors in ***X*** cannot be used in interaction terms as secondary effects. The latter guarantees monotonicity but can degrade predictiveness especially if a large proportion of predictors have monotonic constraints (in this case significantly fewer interaction terms can be formed). If ***term_type*** is "spline", then the total effect of each term must instead be monotonic in each predictor with a constraint. This also applies to interactions, where both predictors can have constraints, unless ***monotonic_constraints_ignore_interactions*** is ***True***. For interactions, this is only guaranteed when predictions are capped to the range in the training data, which is the default in ***predict***.
@@ -165,6 +184,16 @@ A numpy matrix or pandas DataFrame with predictor values.
 
 #### cap_predictions_to_minmax_in_training
 If ***True*** then the underlying logit models do not extrapolate beyond the training dataset. First, the values of each term are capped so that they are not less than the minimum and not greater than the maximum value of that term in the training dataset. Then the predictions from each logit model are capped so that they are not less than the minimum and not greater than the maximum prediction or response in the training dataset. If you need the model to extrapolate then set this parameter to ***False***. For models that were saved by a version earlier than 10.29.0, only the predictions from each logit model are capped until the model has been trained again.
+
+
+## Method: predict_proba(X:FloatMatrix)
+
+***Returns the same as predict_class_probabilities with default arguments. The name predict_proba is compatible with scikit-learn.***
+
+### Parameters
+
+#### X
+A numpy matrix or pandas DataFrame with predictor values.
 
 
 ## Method: predict(X:Union[pd.DataFrame, FloatMatrix], cap_predictions_to_minmax_in_training:bool = True)

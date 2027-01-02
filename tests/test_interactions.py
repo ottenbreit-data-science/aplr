@@ -94,12 +94,13 @@ class TestInteractionsWithoutMainEffects(unittest.TestCase):
 
     def test_no_influence_when_not_used(self):
         X, _ = _create_data(500)
-        y = X[:, 0] * X[:, 1]
-        model = APLRRegressor(m=50)
-        with_argument = model.fit(X, y, interactions_without_main_effects=[[0, 1]]).predict(X)
-        after = model.fit(X, y).predict(X)
-        np.testing.assert_array_equal(after, APLRRegressor(m=50).fit(X, y).predict(X))
-        self.assertFalse(np.array_equal(after, with_argument))
+        y = X[:, 0] * X[:, 1] + X[:, 0] ** 2 + X[:, 1]
+        for parameters in self.configurations:
+            model = APLRRegressor(m=50, **parameters)
+            with_argument = model.fit(X, y, interactions_without_main_effects=[[0, 1]]).predict(X)
+            after = model.fit(X, y).predict(X)
+            np.testing.assert_array_equal(after, APLRRegressor(m=50, **parameters).fit(X, y).predict(X))
+            self.assertFalse(np.array_equal(after, with_argument))
 
     def test_errors(self):
         X, _ = _create_data(100)

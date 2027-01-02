@@ -280,6 +280,9 @@ PYBIND11_MODULE(aplr_cpp, m)
         .def_readwrite("interaction_knots", &APLRRegressor::interaction_knots)
         .def_readwrite("spline_degrees_of_freedom", &APLRRegressor::spline_degrees_of_freedom)
         .def_readwrite("interaction_degrees_of_freedom", &APLRRegressor::interaction_degrees_of_freedom)
+        .def_readwrite("interaction_degrees_of_freedom_multiplier", &APLRRegressor::interaction_degrees_of_freedom_multiplier)
+        .def_readonly("spline_degrees_of_freedom_used", &APLRRegressor::spline_degrees_of_freedom_used)
+        .def_readonly("interaction_degrees_of_freedom_used", &APLRRegressor::interaction_degrees_of_freedom_used)
         .def_readwrite("calculate_custom_hessian_function", &APLRRegressor::calculate_custom_hessian_function)
         .def_readwrite("calculate_custom_differentiate2_predictions_wrt_linear_predictor_function", &APLRRegressor::calculate_custom_differentiate2_predictions_wrt_linear_predictor_function)
         .def(py::pickle(
@@ -300,7 +303,8 @@ PYBIND11_MODULE(aplr_cpp, m)
                                       a.unique_term_affiliation_map, a.base_predictors_in_each_unique_term_affiliation, a.ridge_penalty,
                                       a.mean_bias_correction, a.faster_convergence, a.cv_validation_predictions_all_folds,
                                       a.cv_y_all_folds, a.cv_sample_weight_all_folds, a.cv_validation_indexes_all_folds, a.preprocessor, a.preprocess,
-                                      a.validation_ratio, a.time_limit, a.term_type, a.interaction_knots, a.spline_degrees_of_freedom, a.interaction_degrees_of_freedom);
+                                      a.validation_ratio, a.time_limit, a.term_type, a.interaction_knots, a.spline_degrees_of_freedom, a.interaction_degrees_of_freedom,
+                                      a.interaction_degrees_of_freedom_multiplier, a.spline_degrees_of_freedom_used, a.interaction_degrees_of_freedom_used);
             },
             [](py::tuple t) { // __setstate__
                 if (t.size() < 48)
@@ -415,6 +419,18 @@ PYBIND11_MODULE(aplr_cpp, m)
                 a.interaction_knots = (t.size() > 60) ? t[60].cast<size_t>() : a.interaction_knots;
                 a.spline_degrees_of_freedom = (t.size() > 61) ? t[61].cast<double>() : a.spline_degrees_of_freedom;
                 a.interaction_degrees_of_freedom = (t.size() > 62) ? t[62].cast<double>() : a.interaction_degrees_of_freedom;
+                const bool is_spline_model_from_an_earlier_version{t.size() == 63 && a.term_type == "spline" && !a.terms.empty()};
+                if (is_spline_model_from_an_earlier_version)
+                {
+                    a.spline_degrees_of_freedom_used = a.spline_degrees_of_freedom;
+                    a.interaction_degrees_of_freedom_used = a.interaction_degrees_of_freedom;
+                }
+                else if (t.size() > 65)
+                {
+                    a.interaction_degrees_of_freedom_multiplier = t[63].cast<double>();
+                    a.spline_degrees_of_freedom_used = t[64].cast<double>();
+                    a.interaction_degrees_of_freedom_used = t[65].cast<double>();
+                }
 
                 return a;
             }));
@@ -580,6 +596,7 @@ PYBIND11_MODULE(aplr_cpp, m)
         .def_readwrite("interaction_knots", &APLRClassifier::interaction_knots)
         .def_readwrite("spline_degrees_of_freedom", &APLRClassifier::spline_degrees_of_freedom)
         .def_readwrite("interaction_degrees_of_freedom", &APLRClassifier::interaction_degrees_of_freedom)
+        .def_readwrite("interaction_degrees_of_freedom_multiplier", &APLRClassifier::interaction_degrees_of_freedom_multiplier)
         .def(py::pickle(
             [](const APLRClassifier &a) { // __getstate__
                 /* Return a tuple that fully encodes the state of the object */
@@ -590,7 +607,8 @@ PYBIND11_MODULE(aplr_cpp, m)
                                       a.monotonic_constraints_ignore_interactions, a.early_stopping_rounds,
                                       a.num_first_steps_with_linear_effects_only, a.penalty_for_non_linearity, a.penalty_for_interactions,
                                       a.max_terms, a.unique_term_affiliations, a.unique_term_affiliation_map, a.base_predictors_in_each_unique_term_affiliation,
-                                      a.ridge_penalty, a.preprocessor, a.preprocess, a.validation_ratio, a.time_limit, a.term_type, a.interaction_knots, a.spline_degrees_of_freedom, a.interaction_degrees_of_freedom);
+                                      a.ridge_penalty, a.preprocessor, a.preprocess, a.validation_ratio, a.time_limit, a.term_type, a.interaction_knots, a.spline_degrees_of_freedom, a.interaction_degrees_of_freedom,
+                                      a.interaction_degrees_of_freedom_multiplier);
             },
             [](py::tuple t) { // __setstate__
                 if (t.size() < 27)
@@ -655,6 +673,7 @@ PYBIND11_MODULE(aplr_cpp, m)
                 a.interaction_knots = (t.size() > 33) ? t[33].cast<size_t>() : a.interaction_knots;
                 a.spline_degrees_of_freedom = (t.size() > 34) ? t[34].cast<double>() : a.spline_degrees_of_freedom;
                 a.interaction_degrees_of_freedom = (t.size() > 35) ? t[35].cast<double>() : a.interaction_degrees_of_freedom;
+                a.interaction_degrees_of_freedom_multiplier = (t.size() > 36) ? t[36].cast<double>() : a.interaction_degrees_of_freedom_multiplier;
 
                 return a;
             }));
